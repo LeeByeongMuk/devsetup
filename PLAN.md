@@ -1,41 +1,58 @@
-# devsetup 첫 구축 계획
+# 새 Mac 개발 환경 복원 계획
 
-새 Apple Silicon 맥에서 평소 쓰는 터미널과 개발 도구를 복원하고, 현재 맥에서도 적용 전에 무엇이 바뀌는지 확인한다. 첫 작업은 임시 홈 하나에서 zsh와 tmux 설정을 복원하는 것이다. 그 흐름이 검증되면 패키지, Git, Ghostty 순서로 범위를 넓힌다.
+새 Apple Silicon Mac에서 Ghostty와 Herdr를 열고, 평소 쓰는 에디터에서 프로젝트가 지정한 Node 또는 JDK로 작업을 시작할 수 있게 한다. `devsetup`은 기기 설정과 도구 설치를 맡는다. 에이전트 규칙·스킬·훅의 원본은 `dotagents`에 둔다. [참고한 dotfiles](https://github.com/kimchanhyung98/dotfiles) · [dotagents 설치 안내](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md)
 
-## 현재 맥에서 확인한 내용
+## 출발점
 
-2026-11-25 기준 macOS 26.6.2 arm64, Homebrew 경로는 `/opt/homebrew`다. 아래에서 ‘설치됨’은 관찰한 상태이며 새 맥의 필수 목록은 다음 단계에서 선별한다.
+2026-11-25에 현재 Mac의 설치 경로, 앱 번들, 셸·에디터 설정과 로컬 Git 저장소 22곳의 추적 파일을 대조했다.
 
-| 영역 | 관찰 | 이관 시 결정 |
-|---|---|---|
-| zsh | `~/.zprofile`과 `~/.zshrc` 모두 `~/.local/bin`과 Antigravity 관련 경로를 다룬다. Bun 실행 파일과 완성 스크립트는 `~/.bun/`에 있다. | 로그인 셸과 대화형 셸에서 필요한 경로를 한 번씩만 추가한다. 앱이나 완성 파일이 없는 새 맥에서도 셸이 열린다. |
-| Homebrew | formula 60개, cask 4개. 직접 설치로 기록된 formula는 17개다. Git, gh, jq, ripgrep, tmux, Node, pnpm, uv가 있고, CocoaPods·EAS CLI·AWS CLI·Ollama처럼 용도가 구분되는 도구도 있다. | 기본 CLI부터 Brewfile에 명시한다. 프로젝트 도구와 GUI 앱은 실제 설치 필요가 확인될 때 추가한다. |
-| 런타임 | 이 세션에서 Node·pnpm·uv는 Homebrew, Bun은 사용자 홈에서 실행된다. 인접 프로젝트의 `.nvmrc`에는 Node 22·24·26이 함께 쓰인다. | 현재 버전을 전역 표준으로 고정하지 않는다. 프로젝트별 버전 전환이 필요해지는 단계에 관리자 도입 여부를 결정한다. |
-| Git | `~/.gitconfig`에 사용자 정보와 Git LFS 필터가 있고 `~/.config/git/ignore`도 있다. 현재 세션의 PATH에서는 `git-lfs`를 찾을 수 없다. | 공용 ignore부터 검토한다. 이름·이메일은 기기에서 입력한다. LFS를 사용하는 프로젝트가 있는지와 일반 터미널의 실행 경로를 확인한 뒤 필터와 패키지를 함께 다룬다. |
-| 터미널 | tmux에는 마우스 설정이 있다. Ghostty 설정은 `~/Library/Application Support/com.mitchellh.ghostty/config.ghostty`, 테마 두 파일은 `~/.config/ghostty/themes/`에 있다. iTerm도 설치돼 있다. | tmux는 첫 검증 대상으로 삼는다. Ghostty는 설정과 참조 테마를 한 단위로 검증한다. iTerm 설정 내보내기는 실제 복원 수요가 생기면 추가한다. |
-| 에이전트 | `dotagents`가 규칙·스킬·훅을 제공한다. 그 저장소에는 별도 선택형 셸·Git 프로필도 있으나, 현재 홈에서 기본 배치 경로와 zsh·Git의 참조는 발견되지 않았다. | `devsetup`은 셸·Git·터미널·패키지를 맡는다. AI 도구 설정은 기존 `dotagents` 설치 절차로 연결한다. |
-
-## 관리 방식
-
-- `chezmoi`를 사용해 저장소의 `home/`과 실제 홈의 차이를 먼저 본다. 현재 세션에서 chezmoi는 발견되지 않았으므로 구현 첫 단계에서 도구 준비와 설정 적용을 별개로 다룬다. 루트의 `.chezmoiroot`가 `home/`을 가리키도록 한다.
-- 저장소 루트의 `Brewfile`은 새 맥에 의도적으로 설치할 도구 목록이다. chezmoi로 설정을 적용하는 명령과 Homebrew 패키지를 설치하는 명령을 분리한다.
-- 저장소에는 검토한 파일과 옵션만 담는다. Git 신원·서명과 자격 증명, SSH 키, 서비스 로그인, 기기별 경로와 로컬 override는 기기에 둔다. 셸·Git 원본에 필요한 로컬 값이 있으면 적용 전 보존 위치부터 확인한다.
-- 참고 저장소에서 채택할 부분은 배포 원본을 모으는 구조, 선언형 패키지 목록, 임시 홈 검증이다. 현재 맥의 설정을 기준으로 새로 작성한다. 첫 버전의 대상은 Apple Silicon macOS이며 Linux, 백그라운드 자동 업데이트, macOS 시스템 설정 일괄 변경은 후속 수요가 생길 때 결정한다.
+| 확인한 범위 | 현재 상태와 남은 검증 |
+|---|---|
+| 저장소 | 이 계획의 기준 커밋 `a1ff8f4`에는 README와 계획서가 있다. 설치 스크립트, Brewfile, 홈 설정, 테스트는 로컬 작업본에 있다. 다음 구현 PR을 병합해야 새 Mac에서 받아 실행할 수 있다. |
+| 기본 복원 | 로컬 작업본의 Brewfile은 `chezmoi`, `gh`, `git`, `jq`, `ripgrep`, `tmux` 여섯 개다. 홈 파일 일곱 개는 zsh 시작 파일 두 개, tmux 설정, Git 공용 ignore, Ghostty 설정과 테마 두 개다. 임시 홈에서 재적용 후 빈 diff, 백업 복원 후 파일 내용·권한 일치를 확인했다. 현재 Mac의 기본 패키지 중 누락된 것은 chezmoi다. |
+| 발견한 결함 | 시스템 PATH만 받은 비로그인 대화형 zsh에서 Homebrew 경로가 빠진다. IDE 통합 터미널이 이 방식으로 시작되면 `brew`, `tmux`, Homebrew판 `codex`를 찾지 못할 수 있다. 현 테스트도 이 경로가 빠진 상태를 기대한다. |
+| 개발 환경 | 7개 저장소의 `.nvmrc`에서 Node 22·24·26, `packageManager`에서 pnpm 8·9·10 및 npm 지정값을 확인했다. 임시 환경에서 디렉터리별 버전 전환, JDK 17·21 전환, JDK 17로 두 Gradle Wrapper 기동까지 검증했다. 실제 새 Mac 설치와 Android 앱 빌드는 남아 있다. |
 
 ## 구현 순서와 완료 기준
 
-| 순서 | 작업 | 다음 단계로 넘어가는 기준 |
+| 순서 | 다음 구현에서 할 일 | 완료를 확인하는 방법 |
 |---|---|---|
-| 1. 셸과 tmux | 현재 두 zsh 파일의 PATH 우선순위를 기록하고 공통 경로와 대화형 완성을 정리한다. `home/`에 zsh와 tmux 원본을 작성한다. | **AC-1** 임시 HOME에서 적용한 뒤 로그인·대화형 zsh가 오류 없이 열리고 `~/.local/bin`이 한 번만 나온다. Bun이 있는 경우와 없는 경우를 확인한다. 별도 tmux 서버에서 기존 마우스 옵션이 재현된다. |
-| 2. 패키지 | Git·gh·jq·ripgrep·tmux를 기본 후보로 삼고 chezmoi 준비 방법을 적는다. Node·pnpm·uv·Bun은 실제 프로젝트가 기대하는 설치 경로와 버전 우선순위를 확인해 넣는다. | **AC-2** `brew bundle check --no-upgrade --file=Brewfile`로 설치 여부를 판별할 수 있고, 문서에서 누락 확인과 설치를 따로 실행할 수 있다. 기본 셋업이 프로젝트의 Node 버전을 강제하지 않는다. |
-| 3. Git과 Ghostty | 공용 Git ignore, Ghostty 설정, 사용 테마를 이관한다. Git LFS 사용 여부를 확인해 필요한 경우 패키지와 필터를 함께 구성한다. | **AC-3** 임시 홈에서 ignore 규칙이 작동하고, 기존 Git 사용자 정보와 로컬 설정은 유지된다. Ghostty 설정이 가리키는 테마를 복원 경로에서 찾을 수 있다. |
-| 4. 현재 맥에서 검토 | 임시 홈과 별도 chezmoi 설정·상태·캐시에서 두 차례 적용한다. 실제 홈에는 적용 예정 파일을 비교하고 기존 파일의 백업·복원 절차를 작성한다. | **AC-4** 두 번째 임시 적용의 diff가 비어 있고, 기존 설정이 있는 경우의 복원도 검증한다. 실제 홈의 변경 후보가 앞 단계에서 정한 경로 안에 있다. |
-| 5. 새 맥 설치 안내 | Homebrew 준비 → 기본 패키지 확인·설치 → 셸·터미널 설정 미리보기와 적용 → 선택적 `dotagents` 설치 순으로 README를 작성한다. | **AC-5** 각 단계의 확인 명령이 있고, AI 설정이 필요한 경우에만 기존 저장소의 `managed` 설치와 `make doctor`로 이어진다. 실제 새 맥에서 검증한 항목과 임시 홈에서 검증한 항목을 구분한다. |
+| **1. 기본 환경 배포** | 로컬 작업본의 원본과 테스트를 검토해 별도 구현 PR로 올린다. zsh가 Homebrew 경로를 상속받지 않아도 도구를 찾도록 수정하고 기존 PATH 우선순위와 개인 override를 보존한다. README에 비공개 저장소 접근 준비, Command Line Tools·Homebrew 설치, 누락 패키지 확인·설치, `status → diff → apply`와 백업 복원 순서를 담는다. | 구현 병합 후 별도 경로로 새로 clone해 `test -x devsetup`을 확인한다. 누락 패키지는 `brew bundle install --no-upgrade --file=Brewfile`로 설치한 뒤 `brew bundle check --no-upgrade --file=Brewfile`과 `make check`를 통과한다. 빈 홈에서 두 번 적용해 두 번째 diff가 비고, 충돌을 건너뛰거나 백업으로 복원할 수 있다. 깨끗한 PATH의 로그인 셸과 비로그인 대화형 셸에서 `brew`·`tmux`가 보이고 `~/.local/bin`이 한 번만 들어간다. |
+| **2. Codex·Claude Code** | Codex CLI는 Homebrew cask `codex`, Claude Code는 현재 사용 중인 Anthropic 네이티브 설치로 준비한다. 두 CLI 설치 후 `dotagents`의 managed 설치와 계정별 첫 실행을 안내한다. | 일반 터미널에서 `type -a codex claude`, `codex --version`, `claude --version`으로 선택된 실행 파일을 확인한다. Claude 경로는 `~/.local/bin/claude`다. `dotagents`에서 `make doctor`를 통과하고 각 CLI에서 로그인 후 프로젝트를 연다. Codex에서는 `/hooks`로 설치한 훅의 신뢰 상태까지 확인한다. |
+| **3. 매일 쓰는 앱·에디터** | 아래 복원표를 기준으로 Homebrew 앱 선택 목록, App Store·공식 DMG 설치 경로, 개인 설정 원본을 준비한다. 기존 Mac에서는 번들 ID와 설치 위치를 대조한다. | 앱별 확인 동작을 새 사용자 프로필에서 수행하고 IDE 통합 터미널에서도 2단계 CLI 경로·버전을 재확인한다. 로그인·동기화·손쉬운 사용 권한은 사용할 기기에서 설정한다. |
+| **4. Node·JDK 전환** | `mise`를 설치하고 관리되는 대화형 zsh 설정에 활성화 구문을 한 번 둔다. 사용자 mise 설정의 `idiomatic_version_file_enable_tools`에 `node`, `npm`, `pnpm`을 지정해 기존 팀 저장소의 선언을 읽는다. Android 빌드에는 Temurin 17과 프로젝트의 `android/gradlew`를 사용한다. | 서로 다른 프로젝트의 루트와 하위 폴더에서 `node -v`, `pnpm -v` 또는 `npm -v`가 선언과 맞는다. IDE 태스크에서는 `mise exec`로도 확인한다. JDK 17에서 `JAVA_HOME`, `javac -version`과 Wrapper 8.13·9.0.0의 `--version`을 확인한다. 로컬·CI의 Node 선언이 다른 프로젝트는 양쪽을 기록한다. |
+| **5. 대표 프로젝트 검증** | 아래 선택 항목 중 실제 작업할 프로젝트가 요구하는 도구만 설치한다. 각 저장소 README·잠금 파일·CI에서 복원 명령을 가져온다. | 웹 프로젝트 하나에서 잠금 파일로 설치 후 테스트를 실행하고, 선택한 모바일 또는 백엔드 프로젝트도 빌드나 서비스 연결까지 확인한다. 새 Mac 실측 결과와 임시 홈 검증 결과를 구분해 기록한다. |
 
-**다음 작업**은 1단계다. 작업 시작 시 일반 터미널에서 셸 경로 우선순위를 한 번 확인한다. Codex 세션에서는 Git과 jq가 시스템 경로에서, ripgrep은 Codex 번들에서 선택되므로 이 세션의 PATH를 그대로 새 맥의 기준으로 쓰지 않는다.
+## 개인 앱과 설정 복원표
 
-## 근거
+| 대상 | 복원할 내용 | 직접 확인할 동작 |
+|---|---|---|
+| Ghostty·Herdr | Ghostty cask와 Herdr의 데스크톱 cask `herdr-app` 및 TUI formula `herdr`. Ghostty 14pt·여백 8·최소 대비 1, Herdr 데스크톱의 확대율·최소 대비·소리와 테마 파일을 보존한다. | Ghostty에서 밝은 모드의 Herdr Paper와 어두운 모드의 Herdr Graphite를 각각 확인하고, Herdr 앱과 `herdr` 명령을 모두 연다. |
+| OpenUsage·Amphetamine | 김찬형님의 `kimchanhyung98/egasu` 릴리스 DMG를 사용한다. 설치 후 번들 ID는 `com.kimchanhyung98.openusage`다. “ampletat”은 로컬 설치본을 근거로 Amphetamine(App Store ID `937984704`)으로 해석했다. | 메뉴 막대에서 연결한 서비스의 사용량을 확인하고 잠자기 방지 세션을 시작·종료한다. [OpenUsage 배포](https://github.com/kimchanhyung98/egasu/releases/latest) · [Amphetamine](https://apps.apple.com/kr/app/amphetamine/id937984704) |
+| WebStorm | JetBrains Toolbox에서 설치한다. 확인된 에디터 색상표는 **Islands Dark**다. 앱 전체 테마는 별도로 확인하고, AI Assistant·Junie는 사용할 경우 선택한다. | 기존 프로젝트에서 같은 파일을 열어 구문 색상을 대조한다. [WebStorm 설정 이전](https://www.jetbrains.com/help/webstorm/sharing-your-ide-settings.html) |
+| VS Code·Antigravity | VS Code는 로컬에 사용자 단축키 한 개가 남아 있고 표준 위치에서 앱과 `code`는 발견되지 않았다. 정식판의 테마는 미확인이다. Antigravity에는 설정 7개·단축키 4개와 선택된 `vscode-icons`가 있다. 조건·인자를 포함한 단축키와 필요한 확장을 제품별로 선별한다. | VS Code의 터미널 `Shift+Enter`는 ESC와 Return, Antigravity는 `ESC[13;2u`를 보낸다. 두 에디터에서 키 입력을 확인하고 Antigravity의 아이콘·미니맵·자동 저장을 대조한다. [VS Code 프로필](https://code.visualstudio.com/docs/configure/profiles) |
+| 카카오톡·GitHub Desktop | 카카오톡은 Mac App Store ID `869223134`, GitHub Desktop은 cask `github`다. GitHub Desktop의 기존 테마는 미확인이다. | 카카오톡에서 로그인·알림을 확인하고 Desktop에서 로컬 저장소를 열어 변경 내역을 본다. [카카오톡](https://apps.apple.com/kr/app/kakaotalk/id869223134) · [GitHub Desktop](https://desktop.github.com/download/) |
+| macOS·Rectangle | Dark 화면 모드, ABC·한국어 두벌식, Finder 목록 보기, Dock 자동 숨김·크기 50을 수동 복원표에 둔다. Rectangle은 앱의 JSON 내보내기·가져오기로 창 배치 단축키를 옮긴다. | 한영 전환과 창 배치 단축키를 직접 사용한다. 반복 복원이 필요한 설정부터 자동화한다. |
 
-- 참고 저장소의 [홈 디렉터리 구조](https://github.com/kimchanhyung98/dotfiles/tree/main/home)와 [임시 환경 테스트](https://github.com/kimchanhyung98/dotfiles/blob/main/tests/lib/chezmoi-test.sh)
-- 기존 [dotagents 환경 프로필](../dotagents/environment/README.md)과 [에이전트 설치 절차](../dotagents/docs/install.md) (두 저장소를 같은 상위 폴더에 둔 로컬 배치 기준)
-- [chezmoi diff](https://www.chezmoi.io/reference/commands/diff/)와 [Homebrew Bundle](https://docs.brew.sh/Manpage#bundle-subcommand)
+## 프로젝트를 열 때 추가할 항목
+
+- **Android.** SDK 플랫폼 35·36, Build Tools 35.0.0·36.0.0, 공통 NDK `27.1.12297006`을 대상 저장소에 맞춰 준비한다. 현재 SDK·`adb`가 없어 앱 빌드는 미검증이다. Android Studio의 Gradle JDK를 CLI와 맞추고 대표 앱의 디버그 빌드까지 실행한다. [Android 빌드 JDK](https://developer.android.com/build/jdks) · [Gradle 호환표](https://docs.gradle.org/current/userguide/compatibility.html)
+- **iOS·Expo.** 로컬 시뮬레이터가 필요하면 전체 Xcode 선택과 라이선스 동의 후 `xcrun simctl list`로 확인한다. 프로젝트 요구에 따라 CocoaPods·EAS를 추가하고 잠금 파일을 보존해 빌드한다. Swift 패키지는 자체 `swift test`로 확인한다.
+- **백엔드·Python.** Compose 프로젝트는 Docker Desktop 엔진과 `docker compose`를 준비해 설정 해석·서비스 기동·연결을 확인한다. PostgreSQL·Redis·PHP는 해당 프로젝트가 선언한 환경을 사용한다. `uv.lock`이 있는 프로젝트는 `uv sync --locked`로 복원한다.
+- **웹 테스트·Git 훅.** 프로젝트 패키지에 맞는 Playwright 브라우저로 대표 테스트를 실행한다. Husky를 추적하는 저장소는 의존성 설치 후 그 저장소의 `core.hooksPath`와 훅 실행을 확인한다. Git 신원과 프로젝트별 환경 변수는 새 기기에서 입력한다.
+
+## 기본 설치에서 덜어낸 항목
+
+| 항목 | 결정 근거와 다시 추가할 조건 |
+|---|---|
+| fnm·nvm·jEnv·SDKMAN!, 전역 Gradle | Node와 Java의 프로젝트 전환은 mise 하나로 재현했고, 조사한 두 Android 프로젝트는 Wrapper 버전을 추적한다. 팀 도구가 특정 관리자를 요구할 때 해당 프로젝트에 추가한다. [mise Node](https://mise.jdx.dev/lang/node.html) · [mise Java](https://mise.jdx.dev/lang/java.html) |
+| Claude 중복 설치, 동명의 OpenUsage cask | 새 Mac에서는 Claude의 활성 네이티브 경로 한 개를 쓴다. Homebrew의 `openusage` cask는 다른 배포자의 앱이므로 사용할 포크의 DMG를 지정한다. [cask 배포처](https://formulae.brew.sh/cask/openusage) |
+| Git LFS, 호스트 DB, 추가 언어 도구 | 조사 범위에서 LFS 필터를 요구하는 추적 파일은 발견되지 않았다. LFS는 프로젝트의 `.gitattributes`, Maven·Go·Rust·Flutter·.NET은 해당 빌드 파일, 호스트 DB는 Compose 외 설치 요구가 있을 때 추가한다. |
+| Kimi·Antigravity CLI·Ollama 등 추가 AI 도구, iTerm2·cmux, 업무·미디어 앱 | 현재 설치 사실만으로 기본 목록에 넣으면 별도 로그인, 모델 다운로드, 대체 터미널 설정까지 생긴다. 사용하는 Mac에서 선택한다. 외부 에이전트 스킬은 기존 dotagents 설치 절차를 따른다. |
+| 전체 홈·IDE 확장 28개·macOS 설정 일괄 복사 | 필요한 동작을 복원할 수 있는 설정·단축키·테마만 관리한다. 계정·세션·메신저 데이터는 각 서비스의 복원 기능을 사용하고, 기기 경로와 조직 전용 확장은 로컬에 둔다. |
+
+## 순위에서 참고한 범위
+
+Homebrew의 2026-10-26~11-25 직접 요청 formula 집계에서 `gh` 1위, `node` 2위, `uv` 3위, `mise` 10위였다. cask에서는 `codex` 1위, `claude-code` 2위, `visual-studio-code` 6위였다. 이 수치는 업그레이드·재설치를 포함한 이벤트 순위다. `gh`는 공통 설치, Node는 프로젝트 버전 전환, uv는 Python 프로젝트 선택 설치로 반영했다. 상위권의 CMake·FFmpeg도 실제 빌드나 미디어 작업이 요구할 때 추가한다. [Homebrew formula 통계](https://formulae.brew.sh/analytics/install-on-request/30d/) · [cask 통계](https://formulae.brew.sh/analytics/cask-install/30d/)
+
+같은 날 GitHub에서 `topic:dotfiles archived:false fork:false`를 별 수 내림차순으로 조회한 상위 세 저장소는 `mathiasbynens/dotfiles`(31,524개), `NvChad/NvChad`(28,557개), `gpakosz/.tmux`(25,478개)였다. 이 Mac에는 참고 저장소의 chezmoi 구성과 임시 홈 테스트, 현재 사용하는 tmux 마우스 설정을 채택한다. Neovim 배포판과 tmux 테마 전체는 기본 설치에서 제외한다. [GitHub 검색](https://github.com/search?q=topic%3Adotfiles+archived%3Afalse+fork%3Afalse&type=repositories&s=stars&o=desc) · [참고 저장소의 테스트](https://github.com/kimchanhyung98/dotfiles/tree/main/tests)
