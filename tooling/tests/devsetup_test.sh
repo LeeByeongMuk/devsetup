@@ -35,7 +35,7 @@ printf '%s\n' "auto-update=${HOMEBREW_NO_AUTO_UPDATE-unset}" >> "$DEVSETUP_TEST_
 STUB
 chmod +x "$stub_brew"
 
-echo 'scenario: package commands pick a Brewfile, never upgrade, and a check does not update Homebrew'
+echo 'scenario: package commands select the Brewfile and pass --no-upgrade; check disables auto-update'
 env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check
 for value in bundle check --no-upgrade "--file=$REPO_ROOT/Brewfile" auto-update=1; do
   has_argument "$value" || fail "packages check did not pass $value"
@@ -85,13 +85,18 @@ stub_chezmoi="$TEST_ROOT/stub-chezmoi"
 cat > "$stub_chezmoi" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$@" > "$DEVSETUP_TEST_ARGS"
+for arg do
+  [ "$arg" != --exclude=dirs ] || echo '.zshrc'
+done
 STUB
 chmod +x "$stub_chezmoi"
 mkdir "$TEST_ROOT/stub-home"
 env PATH="$clean_path" DEVSETUP_HOME="$TEST_ROOT/stub-home" XDG_STATE_HOME="$TEST_ROOT/stub-state" CHEZMOI_BIN="$stub_chezmoi" "$devsetup" diff
+config_path="$(awk '$0 == "--config" { getline; print; exit }' "$DEVSETUP_TEST_ARGS")"
+[[ "$config_path" == "$TEST_ROOT/stub-state/devsetup/"*/config.toml ]] || fail 'chezmoi config is outside the chosen state directory'
+chezmoi_state_dir="${config_path%/*}"
 for value in --source "$REPO_ROOT" --destination "$TEST_ROOT/stub-home" \
-  "$TEST_ROOT/stub-state/devsetup/chezmoi/config.toml" "$TEST_ROOT/stub-state/devsetup/chezmoi/state.boltdb" \
-  "$TEST_ROOT/stub-state/devsetup/chezmoi/cache" --less-interactive --no-tty diff; do
+  "$chezmoi_state_dir/state.boltdb" "$chezmoi_state_dir/cache" --less-interactive --no-tty diff; do
   has_argument "$value" || fail "diff did not pass $value to chezmoi"
 done
 if has_argument apply; then fail 'diff ran apply'; fi
@@ -111,7 +116,7 @@ if [[ -z "$real_chezmoi" ]]; then
 fi
 real_chezmoi="$(command -v "$real_chezmoi")" || fail 'CHEZMOI_BIN is not executable'
 run_home() {
-  env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" CHEZMOI_BIN="$real_chezmoi" "$devsetup" "$@"
+  env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$home" XDG_STATE_HOME="${test_state_home:-$home/.local/state}" CHEZMOI_BIN="$real_chezmoi" "$devsetup" "$@"
 }
 managed=(.zprofile .zshrc .tmux.conf .config/ghostty/config.ghostty .config/mise/config.toml .config/git/ignore
   "Library/Application Support/Code/User/keybindings.json")
@@ -133,7 +138,7 @@ cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail '.zshrc differs from i
 [[ -z "$(run_home diff)" && -z "$(run_home status)" ]] || fail 'the second diff is not empty'
 output="$(run_home apply < /dev/null)"
 grep -q 'already match' <<< "$output" || fail 'the second apply did not report a matching home'
-[[ ! -d "$home/.local/state/devsetup/backups" ]] || fail 'apply to an empty home made a backup'
+[[ -z "$(run_home backups)" ]] || fail 'apply to an empty home made a backup'
 for path in .agents .claude .codex .gemini; do
   [[ ! -e "$home/$path" ]] || fail "apply created $path, which dotagents owns"
 done
@@ -143,7 +148,7 @@ done
 echo 'scenario: existing files survive a skip, are backed up before an overwrite and come back on restore'
 home="$TEST_ROOT/existing home"
 mkdir -p "$home/.config/git" "$home/Library/Application Support"
-chmod 700 "$home/.config/git" "$home/Library" "$home/Library/Application Support"
+chmod 700 "$home/.config" "$home/.config/git" "$home/Library" "$home/Library/Application Support"
 printf '%s\n' 'export EXISTING=kept' > "$home/.zshrc"
 chmod 600 "$home/.zshrc"
 printf '%s\n' '# my own ignore rules' > "$home/.config/git/ignore"
@@ -159,20 +164,19 @@ cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'skip changed the existi
 [[ -L "$home/.zprofile" && "$(readlink "$home/.zprofile")" == profile-source ]] || fail 'skip replaced the linked .zprofile'
 [[ "$(cat "$home/.config/git/ignore")" == '# my own ignore rules' ]] || fail 'skip changed the existing Git ignore file'
 [[ -f "$home/.tmux.conf" ]] || fail 'skipping conflicts kept apply from adding new files'
-backups="$home/.local/state/devsetup/backups"
-[[ "$(mode_of "$backups")" == 700 ]] || fail 'the backup directory is readable by others'
-first_backup="$(run_home backups)"
-[[ -n "$first_backup" && "$first_backup" != *$'\n'* ]] || fail 'the first apply did not record exactly one backup'
-cmp -s "$TEST_ROOT/zshrc-before" "$backups/$first_backup/files/.zshrc" || fail 'the backup does not hold the original .zshrc'
-[[ "$(mode_of "$backups/$first_backup/files/.zshrc")" == 600 ]] || fail 'the backup did not keep the mode of .zshrc'
-[[ -L "$backups/$first_backup/files/.zprofile" ]] || fail 'the backup followed the linked .zprofile instead of saving the link'
+[[ -z "$(run_home backups)" ]] || fail 'apply published an undo backup containing only skipped files'
 
+# Exercise restore of changed files alongside a newly added file.
+rm "$home/.tmux.conf"
 printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail "apply with overwrite failed: $(tail -n 2 "$TEST_ROOT/apply.out")"
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail 'overwrite did not install the managed .zshrc'
 [[ ! -L "$home/.zprofile" ]] || fail 'overwrite left the linked .zprofile'
 [[ -z "$(run_home status)" ]] || fail 'status is not empty after overwriting'
-[[ "$(mode_of "$home/Library")" == 700 && "$(mode_of "$home/.config/git")" == 700 ]] || fail 'apply loosened a private directory'
-[[ "$(run_home backups | wc -l | tr -d ' ')" == 2 ]] || fail 'the overwrite did not make its own backup'
+[[ "$(mode_of "$home/Library")" == 700 && "$(mode_of "$home/.config")" == 700 && "$(mode_of "$home/.config/git")" == 700 ]] || fail 'apply loosened a private directory'
+backup_name="$(run_home backups)"
+[[ -n "$backup_name" && "$backup_name" != *$'\n'* ]] || fail 'the overwrite did not record exactly one backup'
+backup_dir="$(find "$home/.local/state/devsetup" -name "$backup_name" -type d)"
+[[ "$(mode_of "$backup_dir")" == 700 ]] || fail 'the backup directory is readable by others'
 
 run_home restore > "$TEST_ROOT/restore.out" || fail 'restore of the latest backup failed'
 cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'restore did not bring back the content of .zshrc'
@@ -180,11 +184,121 @@ cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'restore did not bring b
 [[ -L "$home/.zprofile" && "$(readlink "$home/.zprofile")" == profile-source ]] || fail 'restore did not bring back the linked .zprofile'
 [[ "$(cat "$home/.config/git/ignore")" == '# my own ignore rules' ]] || fail 'restore did not bring back the Git ignore file'
 grep -q '^restored: .zshrc$' "$TEST_ROOT/restore.out" || fail 'restore did not list .zshrc'
-output="$(run_home restore "$first_backup")"
+output="$(run_home restore "$backup_name")"
 grep -q '^left in place (added by apply): .tmux.conf$' <<< "$output" || fail 'restore did not name the files apply added'
 [[ -f "$home/.tmux.conf" ]] || fail 'restore removed a file apply added'
 if run_home restore ../backups > /dev/null 2>&1; then fail 'restore accepted a path'; fi
 if run_home restore 19700101-000000 > /dev/null 2>&1; then fail 'restore accepted an unknown backup'; fi
+
+echo 'scenario: interrupted snapshots are visible and cannot be mistaken for the latest undo'
+pending="$(dirname "$backup_dir")/.pending.crash"
+mkdir -p "$pending/files"
+echo 'interrupted original' > "$pending/files/.zshrc"
+echo 'partially applied' > "$home/.zshrc"
+output="$(run_home backups 2> "$TEST_ROOT/error")"
+[[ "$output" == "$backup_name" ]] || fail 'interrupted snapshots changed the completed backup list'
+grep -Fq "$pending/files/" "$TEST_ROOT/error" || fail 'backups omitted the interrupted recovery path'
+if run_home restore > /dev/null 2> "$TEST_ROOT/error"; then fail 'restore selected an older backup after an interruption'; fi
+grep -Fq "$pending/files/" "$TEST_ROOT/error" || fail 'restore omitted the interrupted recovery path'
+[[ "$(cat "$home/.zshrc")" == 'partially applied' ]] || fail 'default restore changed the home after an interruption'
+run_home restore "$backup_name" > /dev/null
+cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'explicit restore could not select a completed backup'
+
+# A concurrent writer holds the same lock throughout its conflict prompts.
+state_root="$(dirname "$(dirname "$backup_dir")")"
+env PATH="$clean_path" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" \
+  /usr/bin/perl -MFcntl=:flock -e '
+    open my $lock, ">>", shift or die $!;
+    flock($lock, LOCK_EX | LOCK_NB) or die $!;
+    system(@ARGV);
+    exit($? >> 8);
+  ' "$state_root/home.lock" "$devsetup" backups > "$TEST_ROOT/list" 2> "$TEST_ROOT/error"
+[[ "$(cat "$TEST_ROOT/list")" == "$backup_name" && ! -s "$TEST_ROOT/error" ]] || fail 'backups reported a live snapshot as interrupted'
+
+echo 'scenario: restore leaves later edits to skipped files alone'
+home="$TEST_ROOT/mixed"
+mkdir "$home"
+echo 'original tmux' > "$home/.tmux.conf"
+echo 'original zshrc' > "$home/.zshrc"
+printf 'skip\noverwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'mixed skip and overwrite failed'
+[[ "$(cat "$home/.tmux.conf")" == 'original tmux' ]] || fail 'apply changed a skipped file'
+cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail 'apply missed the accepted change'
+echo 'edit after skip' > "$home/.tmux.conf"
+run_home restore > /dev/null
+[[ "$(cat "$home/.tmux.conf")" == 'edit after skip' ]] || fail 'restore erased a later edit to the skipped file'
+[[ "$(cat "$home/.zshrc")" == 'original zshrc' ]] || fail 'restore missed the overwritten file'
+
+echo 'scenario: a partial apply can undo the files it changed before an unanswered prompt'
+if printf 'overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1; then
+  fail 'apply accepted an unanswered second conflict'
+fi
+cmp -s "$REPO_ROOT/home/dot_tmux.conf" "$home/.tmux.conf" || fail 'partial apply missed its accepted change'
+echo 'untouched after partial apply' > "$home/.zshrc"
+run_home restore > /dev/null
+[[ "$(cat "$home/.tmux.conf")" == 'edit after skip' ]] || fail 'partial apply lost the original file'
+[[ "$(cat "$home/.zshrc")" == 'untouched after partial apply' ]] || fail 'restore changed the unanswered file'
+
+echo 'scenario: apply preserves a directory occupying a managed file path'
+home="$TEST_ROOT/leaf-directory"
+mkdir -p "$home/.zshrc/nested"
+echo 'original' > "$home/.zshrc/nested/config"
+if printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1; then
+  fail 'apply accepted a directory where .zshrc should be a file'
+fi
+[[ "$(cat "$home/.zshrc/nested/config")" == original ]] || fail 'apply removed the contents of a conflicting directory'
+
+echo 'scenario: apply and restore refuse to write through a symlinked parent'
+home="$TEST_ROOT/parent-link"
+outside="$TEST_ROOT/separate-config"
+mkdir -p "$home" "$outside/git"
+echo 'external ignore' > "$outside/git/ignore"
+ln -s "$outside" "$home/.config"
+if printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1; then
+  fail 'apply accepted a symlink in the managed parent path'
+fi
+[[ -L "$home/.config" && "$(cat "$outside/git/ignore")" == 'external ignore' ]] || fail 'apply changed the linked configuration'
+[[ -z "$(run_home backups)" ]] || fail 'apply published an incomplete backup for a linked parent'
+rm "$home/.config"
+mkdir -p "$home/.config/git"
+echo 'local ignore' > "$home/.config/git/ignore"
+printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'apply did not back up the existing ignore file'
+mv "$home/.config" "$home/saved-config"
+ln -s "$outside" "$home/.config"
+if run_home restore > "$TEST_ROOT/restore.out" 2>&1; then fail 'restore accepted a symlinked parent'; fi
+[[ -L "$home/.config" && "$(cat "$outside/git/ignore")" == 'external ignore' ]] || fail 'restore wrote through the parent link'
+
+echo 'scenario: two destination homes can safely share XDG_STATE_HOME'
+test_state_home="$TEST_ROOT/shared-state"
+for label in alpha beta; do
+  home="$TEST_ROOT/$label"
+  mkdir "$home"
+  echo "$label original" > "$home/.zshrc"
+  [[ -z "$(run_home backups)" ]] || fail 'backups listed a backup from another destination'
+  printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'apply failed with a shared XDG state directory'
+done
+for label in alpha beta; do
+  home="$TEST_ROOT/$label"
+  run_home restore > /dev/null
+  [[ "$(cat "$home/.zshrc")" == "$label original" ]] || fail 'restore used a backup from another destination'
+done
+unset test_state_home
+
+echo 'scenario: an explicit legacy backup in the local state directory remains usable'
+home="$TEST_ROOT/legacy"
+legacy_name=20000101-010203
+legacy_dir="$home/.local/state/devsetup/backups/$legacy_name"
+mkdir -p "$legacy_dir/files"
+echo 'legacy zshrc' > "$legacy_dir/files/.zshrc"
+printf 'file\t644\t.zshrc\n' > "$legacy_dir/manifest.tsv"
+if run_home restore > /dev/null 2>&1; then fail 'restore selected an unscoped legacy backup automatically'; fi
+run_home restore "$legacy_name" > /dev/null
+[[ "$(cat "$home/.zshrc")" == 'legacy zshrc' ]] || fail 'explicit restore could not read the old backup format'
+test_state_home="$home/.local/state"
+home="$TEST_ROOT/other-legacy-home"
+mkdir "$home"
+if run_home restore "$legacy_name" > /dev/null 2>&1; then fail 'restore accepted a legacy backup from another home'; fi
+[[ ! -e "$home/.zshrc" ]] || fail 'an unscoped legacy backup modified another home'
+unset test_state_home
 
 echo 'scenario: a file edited after apply is not replaced without an answer'
 home="$TEST_ROOT/empty home"
@@ -232,5 +346,19 @@ rm "$home/.zshrc.local"
 printf '%s\n' '# drift' >> "$home/.zshrc"
 if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed although a home file differs'; fi
 grep -q '^error: home files differ' "$TEST_ROOT/doctor.out" || fail 'doctor did not report the differing home file'
+
+# The package/PATH checks still pass, but the status command exits with no stdout.
+rm "$prefix/bin/chezmoi"
+cat > "$prefix/bin/chezmoi" <<'STUB'
+#!/bin/sh
+for arg do
+  [ "$arg" != status ] || exit 1
+done
+exec "$DEVSETUP_TEST_CHEZMOI" "$@"
+STUB
+export DEVSETUP_TEST_CHEZMOI="$real_chezmoi"
+chmod +x "$prefix/bin/chezmoi"
+if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed after chezmoi failed'; fi
+grep -q '^error: could not check home files' "$TEST_ROOT/doctor.out" || fail 'doctor did not report the failing home file check'
 
 echo 'All devsetup scenarios passed.'

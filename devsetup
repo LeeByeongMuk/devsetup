@@ -16,7 +16,7 @@ Usage: ./devsetup COMMAND
 Packages
   bootstrap                 Install Homebrew when it is missing
   packages check [GROUP]    List the packages a Brewfile declares that are missing
-  packages install [GROUP]  Install missing packages without upgrading the others
+  packages install [GROUP]  Install missing packages with brew bundle --no-upgrade
 
 Home files
   status                    List home files that differ from this repository
@@ -100,21 +100,23 @@ cmd_packages() {
   exec "$brew" bundle install --no-upgrade --file="$file"
 }
 
-# The managed home and the machine-local state that never enters this checkout.
+# Scope both chezmoi's history and undo snapshots to one physical home.
 setup_paths() {
   destination="${DEVSETUP_HOME:-$HOME}"
   [[ "$destination" == /* && -d "$destination" ]] || fail "home directory must be an existing absolute path: $destination"
-  state_root="${XDG_STATE_HOME:-$destination/.local/state}/devsetup"
+  destination="$(cd "$destination" && pwd -P)"
+  local state_base="${XDG_STATE_HOME:-$destination/.local/state}" home_id
+  [[ "$state_base" == /* ]] || fail "XDG_STATE_HOME must be absolute"
+  home_id="$(printf '%s' "$destination" | shasum -a 256 | cut -d' ' -f1)"
+  state_root="$state_base/devsetup/homes/$home_id"
   backups_root="$state_root/backups"
+  legacy_backups="$destination/.local/state/devsetup/backups"
 }
 
-# Explicit paths keep this profile apart from any other chezmoi setup.
-# --less-interactive makes chezmoi ask before replacing a file it has never
-# written; without it the first apply overwrites existing files silently.
 setup_chezmoi() {
   setup_paths
   chezmoi="$(find_tool chezmoi "${CHEZMOI_BIN:-}")" || fail "chezmoi is not installed; run ./devsetup packages install"
-  mkdir -p "$state_root/chezmoi"
+  ( umask 077; mkdir -p "$state_root/chezmoi" )
   local config="$state_root/chezmoi/config.toml"
   [[ -e "$config" ]] || printf '%s\n' '# devsetup passes its chezmoi settings on the command line.' > "$config"
   chezmoi_args=(
@@ -124,112 +126,235 @@ setup_chezmoi() {
   )
 }
 
-run_chezmoi() { HOME="$destination" "$chezmoi" "${chezmoi_args[@]}" "$@"; }
+chezmoi_cli() { HOME="$destination" "$chezmoi" "${chezmoi_args[@]}" "$@"; }
 
-new_backup_dir() {
-  local base candidate n=1
-  base="$backups_root/$(date +%Y%m%d-%H%M%S)"
-  candidate="$base"
-  while [[ -e "$candidate" ]]; do
-    n=$((n + 1))
-    candidate="$base-$n"
-  done
-  printf '%s\n' "$candidate"
+# An existing parent directory belongs to the user. Omitting it from the target
+# list preserves its mode. Missing directories still get the source's mode.
+run_chezmoi() {
+  local dirs entries path target
+  local -a targets
+  targets=()
+  dirs="$(chezmoi_cli managed --include=dirs)" || return 1
+  entries="$(chezmoi_cli managed --exclude=dirs)" || return 1
+  while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    target="$destination/$path"
+    if [[ -L "$target" || ( -e "$target" && ! -d "$target" ) ]]; then
+      echo "error: expected an ordinary parent directory at $target; move it before applying" >&2
+      return 1
+    fi
+    [[ -d "$target" ]] || targets+=("$target")
+  done <<< "$dirs"
+  while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    target="$destination/$path"
+    if [[ -e "$target" && ! -f "$target" && ! -L "$target" ]]; then
+      echo "error: move the directory or special file at $target before applying" >&2
+      return 1
+    fi
+    targets+=("$target")
+  done <<< "$entries"
+  [[ ${#targets[@]} -gt 0 ]] || return 0
+  chezmoi_cli "$@" --recursive=false -- "${targets[@]}"
 }
 
-# Save what apply is about to replace. The second status column is the action
-# apply will take: M modifies and D deletes an existing entry, A adds a new one.
-back_up_changes() {
-  local status_output="$1" backup_dir line action path target saved=0
-  backup_dir="$(new_backup_dir)"
+# Keep the pre-apply snapshot and undo of one destination from racing each other.
+try_home_lock() {
+  ( umask 077; mkdir -p "$state_root" ) || return 1
+  exec 9>>"$state_root/home.lock" || return 1
+  # The shell keeps fd 9 open. Its flock is released even if the process dies.
+  /usr/bin/perl -MFcntl=:flock -e '
+    open my $lock, ">&=9" or die "open lock fd: $!";
+    flock($lock, LOCK_EX | LOCK_NB) or exit 1;
+  '
+}
+
+lock_home() {
+  try_home_lock || fail "cannot lock $destination for apply or restore; check for an active operation"
+}
+
+# Stage the original files before chezmoi asks which changes to apply.
+stage_backup() {
+  local status_output="$1" line action path target
   while IFS= read -r line; do
     action="${line:1:1}"
+    [[ "$action" == M || "$action" == D ]] || continue
     path="${line:3}"
     target="$destination/$path"
-    [[ -n "$path" ]] || continue
-    case "$action" in
-      M|D)
-        if [[ -L "$target" || -f "$target" ]]; then
-          ( umask 077; mkdir -p "$backup_dir/files/$(dirname "$path")" )
-          if [[ -L "$target" ]]; then
-            ln -s "$(readlink "$target")" "$backup_dir/files/$path"
-            printf 'link\t-\t%s\n' "$path" >> "$backup_dir/manifest.tsv"
-          else
-            cp -p "$target" "$backup_dir/files/$path"
-            printf 'file\t%s\t%s\n' "$(stat -f '%Lp' "$target")" "$path" >> "$backup_dir/manifest.tsv"
-          fi
-          saved=$((saved + 1))
-        elif [[ -d "$target" ]]; then
-          ( umask 077; mkdir -p "$backup_dir" )
-          printf 'dir\t%s\t%s\n' "$(stat -f '%Lp' "$target")" "$path" >> "$backup_dir/manifest.tsv"
-          saved=$((saved + 1))
-        fi
-        ;;
-    esac
+    if [[ -z "$staging" ]]; then
+      ( umask 077; mkdir -p "$backups_root" )
+      staging="$(mktemp -d "$backups_root/.pending.XXXXXX")"
+    fi
+    mkdir -p "$staging/files/$(dirname "$path")"
+    [[ -L "$target" || -f "$target" ]] || fail "expected an existing file at $target"
+    cp -Pp "$target" "$staging/files/$path"
+    if [[ -L "$target" ]]; then
+      printf 'link\t-\t%s\n' "$path"
+    else
+      printf 'file\t%s\t%s\n' "$(stat -f '%Lp' "$target")" "$path"
+    fi >> "$staging/candidates.tsv"
   done <<< "$status_output"
-  if [[ "$saved" -gt 0 ]]; then
-    # Entries apply adds are listed so restore can name what it leaves behind.
-    while IFS= read -r line; do
-      [[ "${line:1:1}" == A && -n "${line:3}" ]] || continue
-      printf 'new\t-\t%s\n' "${line:3}" >> "$backup_dir/manifest.tsv"
-    done <<< "$status_output"
-    echo "Backup: $backup_dir ($saved existing entries)"
-    echo "Undo with: ./devsetup restore $(basename "$backup_dir")"
+}
+
+matches_backup() {
+  local kind="$1" mode="$2" saved="$3" target="$4"
+  if [[ "$kind" == link ]]; then
+    [[ -L "$target" && "$(readlink "$saved")" == "$(readlink "$target")" ]]
+  else
+    [[ -f "$target" && ! -L "$target" && "$(stat -f '%Lp' "$target")" == "$mode" ]] && cmp -s "$saved" "$target"
   fi
+}
+
+# Publish only changes chezmoi actually made, including after a partial apply.
+finish_backup() {
+  local status_output="$1" kind mode path target saved line base name sequence=0
+  [[ -n "$staging" ]] || return 0
+  while IFS=$'\t' read -r kind mode path; do
+    target="$destination/$path"
+    saved="$staging/files/$path"
+    if matches_backup "$kind" "$mode" "$saved" "$target"; then
+      rm -f "$saved"
+    else
+      printf '%s\t%s\t%s\n' "$kind" "$mode" "$path" >> "$staging/manifest.tsv"
+    fi
+  done < "$staging/candidates.tsv"
+  rm "$staging/candidates.tsv"
+  if [[ ! -s "$staging/manifest.tsv" ]]; then
+    rm -r "$staging"
+    return 0
+  fi
+  while IFS= read -r line; do
+    [[ "${line:1:1}" == A ]] || continue
+    path="${line:3}"
+    [[ -e "$destination/$path" || -L "$destination/$path" ]] || continue
+    printf 'new\t-\t%s\n' "$path" >> "$staging/manifest.tsv"
+  done <<< "$status_output"
+  base="$(date +%Y%m%d-%H%M%S)"
+  name="$base"
+  while [[ -e "$backups_root/$name" ]]; do
+    sequence=$((sequence + 1))
+    name="$(printf '%s-%06d' "$base" "$sequence")"
+  done
+  mv "$staging" "$backups_root/$name"
+  echo "Backup: $backups_root/$name"
+  echo "Undo with: ./devsetup restore $name"
 }
 
 cmd_apply() {
   setup_chezmoi
-  local status_output
+  lock_home
+  local status_output staging='' result=0 interrupted=0
   status_output="$(run_chezmoi status)"
   if [[ -z "$status_output" ]]; then
     echo "Home files already match this repository."
     return 0
   fi
-  back_up_changes "$status_output"
-  # chezmoi asks about each existing file it did not write; answer skip to keep it.
-  run_chezmoi apply
+  # Until staging finishes, chezmoi has not written any destination files.
+  trap '[[ -z "${staging:-}" ]] || rm -r "$staging"' EXIT
+  stage_backup "$status_output"
+  trap - EXIT
+  # An interrupt at a later conflict prompt can follow successful writes.
+  # Allow the foreground chezmoi to exit, then finish the undo manifest.
+  trap 'interrupted=130' INT
+  trap 'interrupted=143' TERM
+  trap 'interrupted=129' HUP
+  run_chezmoi apply || result=$?
+  finish_backup "$status_output"
+  trap - INT TERM HUP
+  [[ "$interrupted" -eq 0 ]] || return "$interrupted"
+  return "$result"
+}
+
+# Call with the home lock held so an active snapshot is never reported here.
+report_interrupted_backups() {
+  local pending found=1
+  for pending in "$backups_root"/.pending.*; do
+    [[ -d "$pending" ]] || continue
+    echo "Interrupted backup: inspect saved originals in $pending/files/" >&2
+    found=0
+  done
+  return "$found"
 }
 
 cmd_backups() {
   setup_paths
   [[ -d "$backups_root" ]] || return 0
+  if try_home_lock; then
+    report_interrupted_backups || :
+  fi
   ls -1 "$backups_root"
+}
+
+check_parents() {
+  local root="$1" path="$2" parent
+  while [[ "$path" == */* ]]; do
+    path="${path%/*}"
+    parent="$root/$path"
+    [[ ! -L "$parent" && ( ! -e "$parent" || -d "$parent" ) ]] || fail "unsafe parent in restore: $parent"
+  done
+}
+
+validate_restore_entry() {
+  local kind="$1" mode="$2" path="$3" target saved
+  [[ -n "$path" && "$path" != /* && "/$path/" != */../* && "/$path/" != */./* ]] || fail "unsafe path in backup: $path"
+  [[ "$kind" != new ]] || return 0
+  check_parents "$destination" "$path"
+  target="$destination/$path"
+  case "$kind" in
+    file|link)
+      check_parents "$backup_dir/files" "$path"
+      saved="$backup_dir/files/$path"
+      if [[ "$kind" == link ]]; then
+        [[ -L "$saved" ]] || fail "missing link in backup: $path"
+      else
+        [[ -f "$saved" && ! -L "$saved" ]] || fail "missing file in backup: $path"
+      fi
+      [[ ! -e "$target" || -L "$target" || -f "$target" ]] || fail "move the directory or special file at $target before restoring"
+      ;;
+    dir) [[ -d "$target" && ! -L "$target" && "$mode" =~ ^[0-7]{1,4}$ ]] || fail "cannot restore directory mode at $target" ;;
+    *) fail "unknown entry in the backup manifest: $kind" ;;
+  esac
 }
 
 cmd_restore() {
   setup_paths
-  local name="${1:-}" backup_dir kind mode path target
+  lock_home
+  local name="${1:-}" backup_dir kind mode path target tempdir
   if [[ -z "$name" ]]; then
-    [[ -d "$backups_root" ]] && name="$(ls -1 "$backups_root" | sort | tail -n 1)"
+    if report_interrupted_backups; then
+      fail "review the interrupted backup first; give a completed backup name to restore it explicitly"
+    fi
+    [[ -d "$backups_root" ]] && name="$(ls -1 "$backups_root" | LC_ALL=C sort | tail -n 1)"
     [[ -n "$name" ]] || fail "no backup found in $backups_root"
+    backup_dir="$backups_root/$name"
+  else
+    [[ "$name" != */* && "$name" != .* ]] || fail "give a backup name, not a path: $name"
+    backup_dir="$backups_root/$name"
+    if [[ ! -d "$backup_dir" ]]; then
+      backup_dir="$legacy_backups/$name"
+    fi
   fi
-  [[ "$name" != */* && "$name" != .* ]] || fail "give a backup name from ./devsetup backups, not a path: $name"
-  backup_dir="$backups_root/$name"
   [[ -f "$backup_dir/manifest.tsv" ]] || fail "backup not found: $name"
   while IFS=$'\t' read -r kind mode path; do
-    [[ -n "$path" && "$path" != /* && "/$path/" != */../* ]] || fail "unsafe path in the backup manifest: $path"
+    validate_restore_entry "$kind" "$mode" "$path"
+  done < "$backup_dir/manifest.tsv"
+  while IFS=$'\t' read -r kind mode path; do
+    # A previous entry in a legacy manifest may just have restored a symlink.
+    validate_restore_entry "$kind" "$mode" "$path"
     target="$destination/$path"
     case "$kind" in
       file|link)
-        [[ -L "$target" || ! -d "$target" ]] || fail "a directory now occupies $target; move it and run restore again"
         mkdir -p "$(dirname "$target")"
-        rm -f "$target"
-        if [[ "$kind" == link ]]; then
-          ln -s "$(readlink "$backup_dir/files/$path")" "$target"
-        else
-          cp -p "$backup_dir/files/$path" "$target"
+        tempdir="$(mktemp -d "$(dirname "$target")/.devsetup-restore.XXXXXX")"
+        if ! cp -Pp "$backup_dir/files/$path" "$tempdir/entry" || ! mv -fh "$tempdir/entry" "$target"; then
+          rm -r "$tempdir"
+          fail "could not restore $path"
         fi
+        rmdir "$tempdir"
         echo "restored: $path"
         ;;
-      dir)
-        if [[ -d "$target" ]]; then
-          chmod "$mode" "$target"
-          echo "restored mode $mode: $path"
-        fi
-        ;;
+      dir) chmod "$mode" "$target"; echo "restored mode $mode: $path" ;;
       new) echo "left in place (added by apply): $path" ;;
-      *) fail "unknown entry in the backup manifest: $kind" ;;
     esac
   done < "$backup_dir/manifest.tsv"
 }
@@ -286,7 +411,9 @@ cmd_doctor() {
 
   if chezmoi="$(find_tool chezmoi "${CHEZMOI_BIN:-}")"; then
     setup_chezmoi
-    if [[ -z "$(run_chezmoi status)" ]]; then
+    if ! output="$(run_chezmoi status)"; then
+      bad "could not check home files with chezmoi"
+    elif [[ -z "$output" ]]; then
       ok "home files match this repository"
     else
       bad "home files differ; run ./devsetup diff"
