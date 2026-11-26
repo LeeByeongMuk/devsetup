@@ -11,6 +11,23 @@ root="$(cd "$root" && pwd -P)"
 command -v rg >/dev/null 2>&1 || { echo "error: ripgrep (rg) is required; run ./devsetup packages install" >&2; exit 2; }
 
 failures=0
+file_list="$(mktemp)"
+trap 'rm -f "$file_list"' EXIT
+
+# Git's index includes tracked files even if a later ignore rule matches them.
+# Keep ignored, untracked machine settings out of the content scan.
+scan_paths=("$root")
+if [[ "$(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]]; then
+  git -C "$root" ls-files --cached --others --exclude-standard -z -- . > "$file_list"
+  scan_paths=()
+  while IFS= read -r -d '' path; do
+    file="$root/$path"
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    # A tracked directory may have been replaced locally with a symlink.
+    [[ "$(cd "${file%/*}" && pwd -P)" == "${file%/*}" ]] || continue
+    scan_paths+=("$file")
+  done < "$file_list"
+fi
 
 report() {
   local message="$1" files="$2" file
@@ -26,24 +43,25 @@ report() {
 # linked worktree .git is a file that names the main checkout's path.
 # rg exits 1 when nothing matches; any higher status is a real failure.
 search() {
-  local status=0 output
-  output="$(rg --files-with-matches --hidden --glob '!.git' "$@" "$root")" || status=$?
-  [[ "$status" -le 1 ]] || { echo "error: the scan could not run" >&2; exit 2; }
-  printf '%s' "$output"
+  local start status
+  for ((start=0; start<${#scan_paths[@]}; start+=128)); do
+    status=0
+    rg --files-with-matches --hidden --glob '!.git' "$@" -- "${scan_paths[@]:start:128}" || status=$?
+    [[ "$status" -le 1 ]] || { echo "error: the scan could not run" >&2; exit 2; }
+  done
 }
 
 # Files with a match that the allowed pattern does not explain.
 search_except() {
-  local pattern="$1" allowed="$2" candidates file kept=''
-  # Command substitutions drop errexit, so pass a failed search on by hand.
-  candidates="$(search --regexp "$pattern")" || exit 2
-  [[ -n "$candidates" ]] || return 0
-  while IFS= read -r file; do
-    if rg --only-matching --no-filename --no-line-number --regexp "$pattern" "$file" | grep -v -E -q -- "$allowed"; then
-      kept+="$file"$'\n'
+  local pattern="$1" allowed="$2" file matches
+  search --null --regexp "$pattern" > "$file_list" || exit 2
+  while IFS= read -r -d '' file; do
+    matches="$(rg --only-matching --no-filename --no-line-number --regexp "$pattern" -- "$file")" || exit 2
+    if grep -Evq -- "$allowed" <<< "$matches"; then
+      printf '%s\n' "$file"
     fi
-  done <<< "$candidates"
-  printf '%s' "${kept%$'\n'}"
+  done < "$file_list"
+  return 0
 }
 
 files="$(find "$root" -path "$root/.git" -prune -o -type f \( -name '.env' -o -name 'auth.json' -o -name 'credentials.json' -o -name 'cookies.json' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' \) -print)"

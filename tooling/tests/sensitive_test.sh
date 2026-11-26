@@ -68,5 +68,17 @@ printf '%s\n' "gitdir: ${users_dir}/someone/repo/.git/worktrees/tree" > "$root/.
 "$scan" "$root" > /dev/null || fail 'the worktree pointer file was scanned'
 rm "$root/.git"
 
+echo 'scenario: ignore rules apply only to untracked file contents'
+git -C "$root" init -q
+mkdir "$root/.vscode"
+printf '.vscode/\n' > "$root/.gitignore"
+tracked="$root/.vscode/settings with spaces.json"
+printf 'contact=some.person%sexample.org\n' "$at" > "$tracked"
+"$scan" "$root" > /dev/null || fail 'ignored local editor settings were scanned'
+git -C "$root" add -f -- "$tracked"
+if "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then fail 'a tracked but ignored file was skipped'; fi
+grep -Fq '.vscode/settings with spaces.json' "$TEST_ROOT/out" || fail 'the tracked file was not named'
+rm "$tracked"
+
 "$scan" "$root" > /dev/null || fail 'the tree did not return to clean'
 echo 'All sensitive value scenarios passed.'
