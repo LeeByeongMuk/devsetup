@@ -1,5 +1,5 @@
 # Daily apps, fonts and editor extensions. Optional: install the whole list
-# with `./devsetup packages install apps`, or run brew for the lines you want.
+# with `./devsetup packages install apps`. See README.md for individual installs.
 
 # Terminals
 cask "ghostty"
