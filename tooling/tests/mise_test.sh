@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
+fail() { echo "test failed: $*" >&2; exit 1; }
+config="$REPO_ROOT/home/dot_config/mise/config.toml"
+grep -q '^idiomatic_version_file_enable_tools = \["node", "npm", "pnpm"\]$' "$config" || fail 'project version files are not enabled for node, npm and pnpm'
+grep -q '^node = "lts"$' "$config" || fail 'the global Node default is not the LTS line'
+grep -q '^java = "lts"$' "$config" || fail 'the global JDK default is not the LTS line'
+
+mise_bin="${MISE_BIN:-}"
+[[ -n "$mise_bin" ]] || mise_bin="$(command -v mise || true)"
+if [[ -z "$mise_bin" ]] || ! command -v jq >/dev/null 2>&1; then
+  echo 'skip: mise resolution scenarios (mise and jq are required; set MISE_BIN to an existing binary)'
+  exit 0
+fi
+mise_bin="$(command -v "$mise_bin")" || fail 'MISE_BIN is not executable'
+TEST_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/devsetup-mise-test.XXXXXX")" && pwd -P)"
+trap 'rm -rf "$TEST_ROOT"' EXIT
+
+# A separate home keeps the real tools and settings out of the result, and
+# offline mode keeps mise from fetching version lists.
+home="$TEST_ROOT/home"
+mkdir -p "$home/.config/mise" "$home/plain" "$home/web/src" "$home/npm-app" "$home/pinned-pm"
+cp "$config" "$home/.config/mise/config.toml"
+printf '24\n' > "$home/web/.nvmrc"
+printf '%s\n' '{"name":"web","packageManager":"pnpm@10.32.1"}' > "$home/web/package.json"
+printf '26.13.1\n' > "$home/npm-app/.nvmrc"
+printf '%s\n' '{"name":"npm-app","packageManager":"npm@11.20.0"}' > "$home/npm-app/package.json"
+printf '%s\n' '{"name":"pinned-pm","packageManager":"pnpm@8.6.5"}' > "$home/pinned-pm/package.json"
+
+# requested TOOL DIRECTORY prints "<requested version> <source file>".
+requested() {
+  ( cd "$home/$2" && env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin MISE_OFFLINE=1 "$mise_bin" ls --current --json 2>/dev/null ) \
+    | jq -r --arg tool "$1" '.[$tool][0] // empty | "\(.requested_version) \(.source.path)"'
+}
+expect() {
+  local tool="$1" directory="$2" want="$3" got
+  got="$(requested "$tool" "$directory")" || fail "mise could not list $tool in $directory"
+  [[ "$got" == "$want" ]] || fail "$tool in $directory: expected '$want', got '$got'"
+}
+
+echo "scenario: a directory that declares nothing gets the LTS defaults ($("$mise_bin" --version | cut -d' ' -f1))"
+expect node plain "lts $home/.config/mise/config.toml"
+expect java plain "lts $home/.config/mise/config.toml"
+
+echo 'scenario: .nvmrc and packageManager select the project versions, also in a subdirectory'
+expect node web "24 $home/web/.nvmrc"
+expect pnpm web "10.32.1 $home/web/package.json"
+expect node web/src "24 $home/web/.nvmrc"
+expect pnpm web/src "10.32.1 $home/web/package.json"
+expect node npm-app "26.13.1 $home/npm-app/.nvmrc"
+expect npm npm-app "11.20.0 $home/npm-app/package.json"
+
+echo 'scenario: a project that pins only the package manager keeps the Node default'
+expect node pinned-pm "lts $home/.config/mise/config.toml"
+expect pnpm pinned-pm "8.6.5 $home/pinned-pm/package.json"
+
+echo 'scenario: a machine-local file overrides the tracked default'
+printf '[tools]\nnode = "22"\n' > "$home/.config/mise/config.local.toml"
+expect node plain "22 $home/.config/mise/config.local.toml"
+expect java plain "lts $home/.config/mise/config.toml"
+
+echo 'All mise scenarios passed.'

@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
+fail() { echo "test failed: $*" >&2; exit 1; }
+command -v zsh >/dev/null 2>&1 || { echo 'skip: zsh startup scenarios (zsh is not installed)'; exit 0; }
+zsh -n "$REPO_ROOT/home/dot_zprofile"
+zsh -n "$REPO_ROOT/home/dot_zshrc"
+TEST_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/devsetup-shell-test.XXXXXX")" && pwd -P)"
+trap 'rm -rf "$TEST_ROOT"' EXIT
+
+# Each scenario gets its own home and its own stand-in Homebrew prefix, so the
+# tools installed on this machine do not decide the result.
+new_home() {
+  home="$TEST_ROOT/$1/home"
+  prefix="$TEST_ROOT/$1/brew"
+  mkdir -p "$home" "$prefix/bin"
+  cp "$REPO_ROOT/home/dot_zprofile" "$home/.zprofile"
+  cp "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc"
+}
+stub() {
+  printf '#!/bin/sh\n%s\n' "$2" > "$1"
+  chmod +x "$1"
+}
+# start_zsh FLAGS COMMAND starts zsh as a new terminal would: nothing inherited.
+start_zsh() {
+  env -i HOME="$home" HOMEBREW_PREFIX="$prefix" TERM=dumb PATH=/usr/bin:/bin:/usr/sbin:/sbin zsh "$1" "$2" 2> "$TEST_ROOT/stderr"
+}
+path_lines() { sed -n 's/^PATH=//p' <<< "$1" | tr ':' '\n'; }
+count_in_path() { path_lines "$1" | grep -c -x -F -- "$2" || true; }
+position_in_path() { path_lines "$1" | grep -n -x -F -- "$2" | cut -d: -f1; }
+report='print -r -- "PATH=$PATH"; print -r -- "brew=${commands[brew]-} tmux=${commands[tmux]-} mise=${MISE_SHELL-} bun=${BUN_INSTALL-}:${BUN_COMPLETION-} rc=${LOCAL_RC-} profile=${LOCAL_PROFILE-}"'
+
+echo 'scenario: login and non-login shells find Homebrew tools and set PATH once'
+new_home full
+stub "$prefix/bin/brew" "[ \"\$1\" = shellenv ] || exit 64
+echo 'export HOMEBREW_PREFIX=\"$prefix\";'
+echo 'export PATH=\"$prefix/bin:$prefix/sbin\${PATH+:\$PATH}\";'"
+stub "$prefix/bin/tmux" 'exit 0'
+stub "$prefix/bin/mise" "echo \"\$*\" >> \"$TEST_ROOT/full/mise.log\"
+case \"\$*\" in
+  'activate zsh --shims') echo 'export PATH=\"\$HOME/.local/share/mise/shims:\$PATH\"' ;;
+  'activate zsh') echo 'export MISE_SHELL=zsh' ;;
+esac"
+mkdir -p "$home/.local/bin" "$home/.bun/bin"
+printf '%s\n' 'export BUN_COMPLETION=loaded' > "$home/.bun/_bun"
+printf '%s\n' 'export LOCAL_RC=read' > "$home/.zshrc.local"
+printf '%s\n' 'export LOCAL_PROFILE=read' > "$home/.zprofile.local"
+for flags in -lic -ic; do
+  : > "$TEST_ROOT/full/mise.log"
+  output="$(start_zsh "$flags" "$report")" || fail "zsh $flags did not start"
+  [[ ! -s "$TEST_ROOT/stderr" ]] || fail "zsh $flags wrote errors: $(head -n 3 "$TEST_ROOT/stderr")"
+  grep -q "brew=$prefix/bin/brew tmux=$prefix/bin/tmux " <<< "$output" || fail "zsh $flags does not find brew and tmux"
+  grep -q ' mise=zsh ' <<< "$output" || fail "zsh $flags did not activate mise"
+  grep -q " bun=$home/.bun:loaded " <<< "$output" || fail "zsh $flags did not set up Bun and its completion"
+  grep -q ' rc=read ' <<< "$output" || fail "zsh $flags did not read ~/.zshrc.local"
+  [[ "$(count_in_path "$output" "$home/.local/bin")" == 1 ]] || fail "zsh $flags does not have ~/.local/bin on PATH once"
+  [[ -z "$(path_lines "$output" | sort | uniq -d)" ]] || fail "zsh $flags repeats a PATH entry"
+  bun_at="$(position_in_path "$output" "$home/.bun/bin")"
+  local_at="$(position_in_path "$output" "$home/.local/bin")"
+  brew_at="$(position_in_path "$output" "$prefix/bin")"
+  [[ -n "$bun_at" && -n "$local_at" && -n "$brew_at" && "$bun_at" -lt "$local_at" && "$local_at" -lt "$brew_at" ]] \
+    || fail "zsh $flags does not order PATH as Bun, ~/.local/bin, Homebrew"
+  grep -Fxq 'activate zsh' "$TEST_ROOT/full/mise.log" || fail "zsh $flags did not run mise activate"
+  if [[ "$flags" == -lic ]]; then
+    grep -q ' profile=read$' <<< "$output" || fail 'the login shell did not read ~/.zprofile.local'
+    grep -Fxq 'activate zsh --shims' "$TEST_ROOT/full/mise.log" || fail 'the login shell did not add mise shims'
+    [[ "$(count_in_path "$output" "$home/.local/share/mise/shims")" == 1 ]] || fail 'the login shell does not have the shims on PATH once'
+  else
+    grep -q ' profile=$' <<< "$output" || fail 'the non-login shell read ~/.zprofile.local'
+    ! grep -Fxq 'activate zsh --shims' "$TEST_ROOT/full/mise.log" || fail 'the non-login shell added shims'
+  fi
+done
+
+echo 'scenario: a terminal opened from a login environment does not repeat PATH entries'
+output="$(start_zsh -lic 'zsh -ic "print -r -- PATH=\$PATH"')" || fail 'the nested shell did not start'
+[[ ! -s "$TEST_ROOT/stderr" ]] || fail "the nested shell wrote errors: $(head -n 3 "$TEST_ROOT/stderr")"
+[[ "$(count_in_path "$output" "$home/.local/bin")" == 1 ]] || fail 'the nested shell does not have ~/.local/bin on PATH once'
+[[ "$(count_in_path "$output" "$prefix/bin")" == 1 ]] || fail 'the nested shell does not have Homebrew on PATH once'
+[[ -z "$(path_lines "$output" | sort | uniq -d)" ]] || fail 'the nested shell repeats a PATH entry'
+
+echo 'scenario: a Mac without Homebrew, mise, Bun or local files still opens a shell'
+new_home bare
+for flags in -lic -ic; do
+  output="$(start_zsh "$flags" "$report")" || fail "zsh $flags did not start on a bare home"
+  [[ ! -s "$TEST_ROOT/stderr" ]] || fail "zsh $flags wrote errors on a bare home: $(head -n 3 "$TEST_ROOT/stderr")"
+  [[ "$(count_in_path "$output" "$home/.local/bin")" == 1 ]] || fail "zsh $flags does not have ~/.local/bin on PATH once on a bare home"
+  grep -q ' bun=: ' <<< "$output" || fail "zsh $flags set up Bun without ~/.bun"
+  [[ "$(count_in_path "$output" "$prefix/bin")" == 0 ]] || fail "zsh $flags added a Homebrew that is not installed"
+done
+
+echo 'All shell scenarios passed.'

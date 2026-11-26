@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
+failures=0
+
+ok() { echo "ok: $*"; }
+bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
+
+required=(
+  README.md PLAN.md Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps devsetup
+  home/dot_zprofile home/dot_zshrc home/dot_tmux.conf
+  home/dot_config/ghostty/config.ghostty
+  home/dot_config/mise/config.toml
+  home/dot_config/private_git/private_ignore
+  tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
+  tooling/tests/devsetup_test.sh tooling/tests/shell_test.sh
+  tooling/tests/mise_test.sh tooling/tests/sensitive_test.sh
+)
+missing=0
+for path in "${required[@]}"; do
+  [[ -f "$REPO_ROOT/$path" ]] || { bad "missing required file: $path"; missing=1; }
+done
+[[ "$missing" -eq 1 ]] || ok "required files exist"
+
+if [[ -x "$REPO_ROOT/devsetup" ]]; then
+  ok "devsetup is executable"
+else
+  bad "devsetup is not executable"
+fi
+
+syntax=0
+for script in "$REPO_ROOT/devsetup" "$REPO_ROOT"/tooling/scripts/*.sh "$REPO_ROOT"/tooling/tests/*.sh; do
+  bash -n "$script" || { bad "shell syntax failed: ${script#"$REPO_ROOT/"}"; syntax=1; }
+done
+if command -v zsh >/dev/null 2>&1; then
+  for script in "$REPO_ROOT/home/dot_zprofile" "$REPO_ROOT/home/dot_zshrc"; do
+    zsh -n "$script" || { bad "zsh syntax failed: ${script#"$REPO_ROOT/"}"; syntax=1; }
+  done
+fi
+[[ "$syntax" -eq 1 ]] || ok "shell syntax"
+
+brewfile_errors="$(grep -H -n -v -E '^(#.*|[[:space:]]*|(brew|cask|vscode) "[^"]+")$' "$REPO_ROOT/Brewfile" "$REPO_ROOT/Brewfile.apps" || true)"
+if [[ -n "$brewfile_errors" ]]; then
+  bad "Brewfile lines must be brew, cask or vscode entries"
+else
+  ok "Brewfile entries"
+fi
+
+# dotagents installs these; a second owner would overwrite its links.
+agent_paths="$(find "$REPO_ROOT/home" -maxdepth 1 \( -name '*dot_agents' -o -name '*dot_claude' -o -name '*dot_codex' -o -name '*dot_gemini' \) -print)"
+if [[ -n "$agent_paths" ]]; then
+  bad "home/ manages a path that dotagents owns"
+else
+  ok "home/ leaves agent paths to dotagents"
+fi
+
+if "$REPO_ROOT/tooling/scripts/scan-sensitive.sh" "$REPO_ROOT" >/dev/null; then
+  ok "no sensitive values"
+else
+  bad "sensitive values found in the files listed above"
+fi
+
+for test_script in "$REPO_ROOT"/tooling/tests/*_test.sh; do
+  test_name="$(basename "$test_script" _test.sh)"
+  if output="$("$test_script")"; then
+    ok "test: $test_name"
+    # A skipped scenario is not a pass; show it.
+    grep '^skip:' <<< "$output" | sed 's/^/  /' || true
+  else
+    bad "test failed: $test_name"
+  fi
+done
+
+if [[ "$failures" -gt 0 ]]; then
+  echo "$failures check(s) failed." >&2
+  exit 1
+fi
+echo "All checks passed."

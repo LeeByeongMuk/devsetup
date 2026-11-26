@@ -1,0 +1,29 @@
+# Daily apps, fonts and editor extensions. Optional: install the whole list
+# with `./devsetup packages install apps`, or run brew for the lines you want.
+
+# Terminals
+cask "ghostty"
+cask "herdr-app"
+brew "herdr"
+
+# Fonts
+cask "font-jetbrains-mono"
+cask "font-pretendard"
+cask "font-pretendard-jp"
+
+# Coding agents. Claude Code uses its native installer; see README.md.
+cask "codex"
+
+# Editors and Git
+cask "visual-studio-code"
+cask "jetbrains-toolbox"
+cask "github"
+
+# Window management
+cask "rectangle"
+
+# Visual Studio Code extensions
+vscode "dbaeumer.vscode-eslint"
+vscode "esbenp.prettier-vscode"
+vscode "ms-ceintl.vscode-language-pack-ko"
+vscode "vscode-icons-team.vscode-icons"

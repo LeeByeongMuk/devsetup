@@ -1,0 +1,12 @@
+# Global defaults for directories that declare nothing. A project's .nvmrc,
+# package.json or mise.toml takes precedence. Keep machine-only tools in
+# ~/.config/mise/config.local.toml.
+
+[settings]
+# Read .nvmrc and .node-version, and the packageManager field of package.json.
+idiomatic_version_file_enable_tools = ["node", "npm", "pnpm"]
+
+[tools]
+node = "lts"
+pnpm = "latest"
+java = "lts"
