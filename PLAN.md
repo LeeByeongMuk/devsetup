@@ -20,7 +20,7 @@ Mac 두 대를 조사했다. 첫 번째 Mac은 2026-11-25에 설치 경로, 앱 
 | Node·패키지 관리자 | 7개 저장소의 `.nvmrc`에서 Node 22·24·26, `packageManager`에서 pnpm 8·9·10 및 npm 지정값을 확인했다. 임시 환경에서 디렉터리별 버전 전환을 검증했다. | Homebrew의 Node 24와 pnpm 10이 하나씩 있는데 저장소는 Node 24·26, pnpm 8·10, npm을 지정한다. mise는 켜져 있지만 `.nvmrc`를 읽지 않고 JDK만 관리한다. |
 | JDK·Android | 임시 환경에서 JDK 17·21 전환과 JDK 17로 두 Gradle Wrapper 기동을 검증했다. SDK·`adb`가 없어 앱 빌드는 남아 있다. | 저장소 두 곳이 `mise.toml`로 Corretto 8과 17을 지정한다. Android Studio, SDK 플랫폼 28·33~36, Build Tools 30.0.3~36.0.0, NDK `27.1.12297006`이 있어 앱 빌드를 검증할 수 있다. |
 | 터미널 | Ghostty 14pt·여백 8·최소 대비 1과 Herdr 테마 두 개, tmux 마우스 설정. | Ghostty 15pt·여백 8·최소 대비 1과 내장 테마 `Atom One Dark`. Herdr는 CLI만 쓰고 tmux는 없다. |
-| 에이전트 | Homebrew cask의 Codex CLI와 네이티브 Claude Code. | 같은 구성이고 `dotagents`가 예전 `legacy` 방식으로 설치돼 있다. |
+| 에이전트 | Homebrew cask의 Codex CLI와 네이티브 Claude Code. | 같은 구성이다. `legacy` 방식으로 설치돼 있던 `dotagents`는 2026-11-26에 `managed`로 바꿨고 `make doctor`가 통과한다. |
 
 ## 구현 순서와 완료 기준
 
@@ -32,7 +32,7 @@ Mac 두 대를 조사했다. 첫 번째 Mac은 2026-11-25에 설치 경로, 앱 
 | **3. 매일 쓰는 앱·에디터** | 아래 복원표를 기준으로 Homebrew 앱 선택 목록, App Store·공식 DMG 설치 경로, 개인 설정 원본을 준비한다. 기존 Mac에서는 번들 ID와 설치 위치를 대조한다. 두 Mac의 값이 다른 설정은 두 번째 Mac의 값으로 한 벌만 둔다. | 앱별 확인 동작을 새 사용자 프로필에서 수행하고 IDE 통합 터미널에서도 2단계 CLI 경로·버전을 재확인한다. 로그인·동기화·손쉬운 사용 권한은 사용할 기기에서 설정한다. |
 | **4. Node·JDK 전환** | 대화형 zsh 설정에 `mise activate`를, 로그인 프로필에 `mise activate --shims`를 한 번씩 둔다. 사용자 mise 설정의 `idiomatic_version_file_enable_tools`에 `node`, `npm`, `pnpm`을 지정해 기존 팀 저장소의 선언을 읽는다. 전역 기본값은 `node@lts`, pnpm 최신 안정판, `java@lts`다. 모든 Mac에 둘 전역 npm 도구를 골라 같은 설정에 `npm:` 항목으로 선언한다. 저장소가 다른 버전을 지정하면 그 버전을 mise로 받아서 쓴다. 지정이 없는데 기본값으로 빌드되지 않는 저장소에는 `mise.local.toml`로 필요한 버전을 넣는다. 공용 ignore 규칙이 이 파일을 Git에서 제외한다. 조사한 Android 프로젝트의 Gradle Wrapper 8.13·9.0.0은 현재 LTS인 JDK 25에서 실행되지 않으므로 JDK 17을 이렇게 지정하고 프로젝트의 `android/gradlew`를 사용한다. [mise shims](https://mise.jdx.dev/dev-tools/shims.html) · [Node 릴리스 일정](https://github.com/nodejs/Release) | 서로 다른 프로젝트의 루트와 하위 폴더에서 `node -v`, `pnpm -v` 또는 `npm -v`가 선언과 맞고, 선언이 없는 디렉터리에서는 `node`와 `java`가 전역 기본값인 LTS로 나온다. 설치돼 있지 않은 버전을 지정한 저장소에서 `mise install`로 그 버전이 준비된다. IDE 태스크와 GUI Git 클라이언트의 커밋 훅에서도 같은 Node를 찾는다. Android 프로젝트에서 JDK 17의 `JAVA_HOME`, `javac -version`과 Wrapper 8.13·9.0.0의 `--version`을 확인한다. 로컬·CI의 Node 선언이 다른 프로젝트는 양쪽을 기록한다. |
 | **5. 대표 프로젝트 검증** | 아래 선택 항목 중 실제 작업할 프로젝트가 요구하는 도구만 설치한다. 각 저장소 README·잠금 파일·CI에서 복원 명령을 가져온다. | 웹 프로젝트 하나에서 잠금 파일로 설치 후 테스트를 실행하고, 선택한 모바일 또는 백엔드 프로젝트도 빌드나 서비스 연결까지 확인한다. Android 디버그 빌드는 SDK가 있는 두 번째 Mac에서 먼저 확인한다. 새 Mac 실측 결과와 임시 홈 검증 결과를 구분해 기록한다. |
-| **6. 기존 Mac 맞추기** | `legacy`로 설치된 `dotagents`를 [경계](#dotagents와의-경계)에 적은 절차로 `managed`로 바꾼다. Homebrew의 Node·pnpm과 쓰지 않는 버전 관리자를 걷어내고 mise로 옮긴다. 시작 파일에 쌓인 설치기 추가 줄은 로컬 override로 옮기거나 지운다. | `make doctor`를 통과한다. `type -a node pnpm`이 mise 경로를 먼저 가리킨다. 새 로그인 셸의 PATH에 없는 디렉터리가 없고, 관리하는 시작 파일에 홈 절대 경로가 없다. 홈 설정의 diff가 빈다. |
+| **6. 기존 Mac 맞추기** | `legacy`로 설치된 `dotagents`가 남아 있으면 [경계](#dotagents와의-경계)에 적은 절차로 `managed`로 바꾼다. Homebrew의 Node·pnpm과 쓰지 않는 버전 관리자를 걷어내고 mise로 옮긴다. 시작 파일에 쌓인 설치기 추가 줄은 로컬 override로 옮기거나 지운다. | `make doctor`를 통과한다. `type -a node pnpm`이 mise 경로를 먼저 가리킨다. 새 로그인 셸의 PATH에 없는 디렉터리가 없고, 관리하는 시작 파일에 홈 절대 경로가 없다. 홈 설정의 diff가 빈다. |
 | **7. 공개 전환** | [민감 정보와 공개 전환](#민감-정보와-공개-전환)의 확인을 마치고 공개한다. README에서 비공개 저장소용 안내를 지운다. | 검사 결과가 비어 있고, 인증 없이 clone해 1단계의 README 순서를 실행할 수 있다. |
 
 ## 개인 앱과 설정 복원표
@@ -79,7 +79,7 @@ Mac 두 대를 조사했다. 첫 번째 Mac은 2026-11-25에 설치 경로, 앱 
 | Claude·Codex의 사용자 설정, MCP 서버, 플러그인, 로그인 | 기기. `managed` 설치는 기존 설정 파일을 보존한다. |
 
 - `dotagents`의 선택 환경 프로필(`environment/`의 셸·Git 조각과 Brewfile)은 가져오지 않는다. 두 Mac 모두 그 조각을 쓰지 않았다. 프로필은 `dotagents`에 공용 예제로 남기고 내 기기의 패키지 목록은 이 저장소의 Brewfile을 원본으로 한다.
-- 기존 Mac의 `legacy` 설치는 [이행 절차](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/designs/install-layouts.md#이행과-제거)대로 제거한 뒤 `managed`로 다시 설치한다. 제거 전에 Claude 설정과 Codex 훅 설정의 내용을 보관했다가 일반 파일로 되돌려야 설정이 유지된다.
+- 기존 Mac의 `legacy` 설치는 [이행 절차](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/designs/install-layouts.md#이행과-제거)대로 제거한 뒤 `managed`로 다시 설치한다. 제거하면 Claude 설정 링크가 사라지므로, 제거 전에 그 내용을 보관했다가 `managed` 설치 전에 일반 파일로 되돌려야 설정이 유지된다. Codex 훅 설정은 `managed` 설치가 다시 만든다. 설치 뒤에는 Codex에서 `/hooks`로 훅의 신뢰 상태를 확인한다.
 - 검증은 두 가지로 한다. `devsetup`이 관리하는 경로에 `.agents`, `.claude`, `.codex`, `.gemini`가 없는지는 `make check`가 검사한다. 임시 홈에서 두 도구를 순서를 바꿔 한 번씩 적용해 서로의 파일을 바꾸지 않는지는 따로 확인한다.
 
 ## 민감 정보와 공개 전환
