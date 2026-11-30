@@ -410,11 +410,35 @@ cat > "$prefix/bin/brew" <<STUB
 #!/bin/sh
 case "\$1" in
   shellenv) echo 'export PATH="$prefix/bin\${PATH+:\$PATH}";' ;;
-  bundle) exit 0 ;;
+  bundle)
+    if [ "\$2" = install ]; then printf '%s\n' "\$@" > "\$DEVSETUP_TEST_ARGS"; fi
+    exit 0 ;;
 esac
 STUB
 printf '#!/bin/sh\nexit 0\n' > "$prefix/bin/tmux"
-printf '#!/bin/sh\nexit 0\n' > "$prefix/bin/mise"
+cat > "$prefix/bin/mise" <<'STUB'
+#!/bin/sh
+case "$1" in
+  activate) exit 0 ;;
+  install)
+    [ "$PWD" = "$HOME" ] && [ -f "$HOME/.config/mise/config.toml" ] || exit 1
+    touch "$HOME/mise-installed" ;;
+  which)
+    [ "$PWD" = "$HOME" ] && [ "$MISE_OFFLINE" = 1 ] && [ "$MISE_AUTO_INSTALL" = 0 ] || exit 1
+    bin="$HOME/test-runtimes/$2"
+    [ -x "$bin" ] || exit 1
+    printf '%s\n' "$bin"
+    ;;
+  exec) shift 2; exec "$@" ;;
+  *) exit 1 ;;
+esac
+STUB
+mkdir "$home/test-runtimes"
+for tool in node pnpm; do
+  printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$home/test-runtimes/$tool"
+done
+printf '#!/bin/sh\n[ "$1" = -version ]\n' > "$home/test-runtimes/java"
+chmod +x "$home"/test-runtimes/*
 chmod +x "$prefix/bin/brew" "$prefix/bin/tmux" "$prefix/bin/mise"
 ln -s "$real_chezmoi" "$prefix/bin/chezmoi"
 run_doctor() {
@@ -423,6 +447,37 @@ run_doctor() {
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor failed on an applied home: $(grep '^error' "$TEST_ROOT/doctor.out" | head -n 3)"
 grep -q '^ok: non-login interactive shell finds tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check tmux in a non-login shell'
 grep -q '^ok: login shell has ~/.local/bin on PATH once$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check ~/.local/bin'
+for tool in node pnpm java; do
+  grep -Fxq "ok: mise can run $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool"
+done
+
+echo 'scenario: install sets up the base group and checks runtimes from the destination home'
+install_home="$TEST_ROOT/install home"
+mkdir "$install_home"
+cp -R "$home/test-runtimes" "$install_home/"
+: > "$DEVSETUP_TEST_ARGS"
+env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$install_home" \
+  XDG_STATE_HOME="$install_home/.local/state" "$devsetup" install < /dev/null > "$TEST_ROOT/install.out"
+has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the base package group'
+[[ -f "$install_home/.zshrc" && -f "$install_home/mise-installed" ]] || fail 'install missed home files or runtimes'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'install did not complete doctor'
+printf '%s\n' 'preserve this edit' > "$install_home/.zshrc"
+rm "$install_home/mise-installed"
+if env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$install_home" \
+    XDG_STATE_HOME="$install_home/.local/state" "$devsetup" install < /dev/null > /dev/null 2>&1; then
+  fail 'install continued past an unanswered home conflict'
+fi
+[[ ! -e "$install_home/mise-installed" && "$(cat "$install_home/.zshrc")" == 'preserve this edit' ]] || fail 'install ignored a conflict'
+# A Java launcher on PATH and an installed pnpm whose executable fails must
+# both be diagnosed. Node still runs from the target home's mise installation.
+mv "$home/test-runtimes/java" "$prefix/bin/java"
+printf '#!/bin/sh\nexit 1\n' > "$home/test-runtimes/pnpm"
+if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed with broken runtimes'; fi
+for tool in pnpm java; do
+  grep -Fq "error: mise could not run $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed a broken $tool"
+done
+mv "$prefix/bin/java" "$home/test-runtimes/java"
+printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$home/test-runtimes/pnpm"
 rm "$prefix/bin/tmux"
 if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without tmux'; fi
 grep -q '^error: non-login interactive shell does not find tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing tmux'

@@ -13,6 +13,8 @@ usage() {
   cat <<'USAGE'
 Usage: ./devsetup COMMAND
 
+  install                   Set up base packages, home files and runtimes, then run doctor
+
 Packages
   bootstrap                 Install Homebrew when it is missing
   packages check [GROUP]    List the packages a Brewfile declares that are missing
@@ -26,7 +28,7 @@ Home files
   restore [BACKUP]          Put the files of a backup back (default: the latest)
 
 Checks
-  doctor                    Check packages, new shells and home files on this Mac
+  doctor                    Check packages, shell paths, mise runtimes and home files
 
 GROUP is base (Brewfile, the default) or apps (Brewfile.apps).
 
@@ -74,7 +76,6 @@ cmd_bootstrap() {
   brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew was not found after the installer finished"
   eval "$("$brew" shellenv bash)"
   echo "Homebrew is ready: $("$brew" --version | sed -n 1p)"
-  echo "Next: ./devsetup packages check"
 }
 
 brewfile_for() {
@@ -384,10 +385,12 @@ cmd_restore() {
 
 # Start zsh the way a new terminal would, without this process's environment.
 # HOMEBREW_PREFIX passes through so a non-default prefix is checked as used.
-clean_zsh() {
+clean_zsh() (
+  cd "$destination" || return 1
   env -i HOME="$destination" USER="${USER:-}" LOGNAME="${LOGNAME:-}" TERM="${TERM:-xterm-256color}" \
-    ${HOMEBREW_PREFIX:+HOMEBREW_PREFIX="$HOMEBREW_PREFIX"} PATH="$CLEAN_PATH" zsh "$@"
-}
+    ${HOMEBREW_PREFIX:+HOMEBREW_PREFIX="$HOMEBREW_PREFIX"} PATH="$CLEAN_PATH" \
+    MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 zsh "$@"
+)
 
 cmd_doctor() {
   setup_paths
@@ -409,7 +412,19 @@ cmd_doctor() {
   for mode in -lic -ic; do
     label="login shell"
     [[ "$mode" == -lic ]] || label="non-login interactive shell"
-    if ! output="$(clean_zsh "$mode" 'print -r -- "path=${(j.:.)path}"; for tool in brew tmux mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done' 2>"$errors")"; then
+    if ! output="$(clean_zsh "$mode" '
+      print -r -- "path=${(j.:.)path}"
+      for tool in brew tmux mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done
+      if [[ -o login ]] && (( $+commands[mise] )); then
+        for tool in node pnpm java; do
+          flag=--version
+          [[ "$tool" != java ]] || flag=-version
+          if bin="$(mise which "$tool" 2>/dev/null)" && [[ -x "$bin" ]] &&
+            mise exec -- "$bin" "$flag" >/dev/null 2>&1; then
+            print -r -- "runnable=$tool"
+          fi
+        done
+      fi' 2>"$errors")"; then
       bad "$label did not start"
       continue
     fi
@@ -420,6 +435,15 @@ cmd_doctor() {
         bad "$label does not find $tool"
       fi
     done
+    if [[ "$mode" == -lic ]] && grep -q '^mise=/' <<< "$output"; then
+      for tool in node pnpm java; do
+        if grep -Fxq "runnable=$tool" <<< "$output"; then
+          ok "mise can run $tool"
+        else
+          bad "mise could not run $tool in the target home; check mise install"
+        fi
+      done
+    fi
     local_bin_count="$(grep '^path=' <<< "$output" | tr ':' '\n' | sed 's/^path=//' | grep -c -x -F "$destination/.local/bin" || true)"
     if [[ "$local_bin_count" == 1 ]]; then
       ok "$label has ~/.local/bin on PATH once"
@@ -452,6 +476,18 @@ cmd_doctor() {
   echo "All doctor checks passed."
 }
 
+cmd_install() {
+  local mise
+  setup_paths
+  ( cmd_bootstrap )
+  ( cmd_packages install )
+  ( cmd_apply )
+  mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
+  # Run from the target home so a project in the caller's directory cannot select runtimes.
+  ( cd "$destination"; HOME="$destination" PATH="$(dirname "$mise"):$PATH" "$mise" install )
+  cmd_doctor
+}
+
 command_name="${1:-help}"
 [[ $# -eq 0 ]] || shift
 if [[ $# -gt 0 ]]; then
@@ -464,6 +500,7 @@ if [[ $# -gt 0 ]]; then
 fi
 case "$command_name" in
   help|-h|--help) usage ;;
+  install) cmd_install ;;
   bootstrap) cmd_bootstrap ;;
   packages) cmd_packages "$@" ;;
   status) setup_chezmoi; run_chezmoi status ;;
