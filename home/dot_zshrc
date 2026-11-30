@@ -12,11 +12,11 @@ fi
 # Personal executables, including the native Claude Code install.
 path=(~/.local/bin $path)
 
-if [[ -d ~/.bun/bin ]]; then
-  export BUN_INSTALL=~/.bun
-  path=($BUN_INSTALL/bin $path)
-  if [[ -s $BUN_INSTALL/_bun ]]; then
-    source $BUN_INSTALL/_bun
+if [[ -d "${BUN_INSTALL:-$HOME/.bun}/bin" ]]; then
+  export BUN_INSTALL="${BUN_INSTALL:-$HOME/.bun}"
+  path=("$BUN_INSTALL/bin" $path)
+  if [[ -s "$BUN_INSTALL/_bun" ]]; then
+    source "$BUN_INSTALL/_bun"
   fi
 fi
 

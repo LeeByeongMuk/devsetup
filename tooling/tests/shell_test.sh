@@ -80,6 +80,14 @@ output="$(start_zsh -lic 'zsh -ic "print -r -- PATH=\$PATH"')" || fail 'the nest
 [[ "$(count_in_path "$output" "$prefix/bin")" == 1 ]] || fail 'the nested shell does not have Homebrew on PATH once'
 [[ -z "$(path_lines "$output" | sort | uniq -d)" ]] || fail 'the nested shell repeats a PATH entry'
 
+echo 'scenario: an explicit Bun installation supplies the executable and its completion'
+mkdir -p "$home/custom bun/bin"
+stub "$home/custom bun/bin/bun" 'exit 0'
+printf '%s\n' 'export BUN_COMPLETION=custom' > "$home/custom bun/_bun"
+printf '%s\n' 'export BUN_INSTALL="$HOME/custom bun"' > "$home/.zshenv"
+output="$(start_zsh -ic 'print -r -- "${commands[bun]-}:${BUN_COMPLETION-}"')"
+[[ "$output" == "$home/custom bun/bin/bun:custom" ]] || fail 'zsh ignored the custom Bun installation'
+
 echo 'scenario: a Mac without Homebrew, mise, Bun or local files still opens a shell'
 new_home bare
 for flags in -lic -ic; do
