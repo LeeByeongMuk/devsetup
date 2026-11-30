@@ -28,7 +28,7 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 추가한 �
 ## 선택 앱과 기기별 설정
 
 - 앱·글꼴·VS Code 확장 전체는 `./devsetup packages install apps`로, Ghostty 하나만 필요하면 `brew install --cask ghostty`로 설치합니다. 누락 목록만 보려면 `./devsetup packages check` 또는 `./devsetup packages check apps`를 실행하세요. 두 묶음 모두 `--no-upgrade`로 설치하며 새 패키지에 필요한 의존성은 갱신될 수 있습니다. [기본 CLI 목록](Brewfile) · [선택 앱 목록](Brewfile.apps)
-- 셸의 기기별 경로와 함수는 `~/.zprofile.local` 또는 `~/.zshrc.local`에, 이 Mac에서만 쓸 런타임 버전은 `~/.config/mise/config.local.toml`에 둡니다. 공통 설정은 [home/](home/)에서 수정한 뒤 `diff`와 `apply`로 반영합니다.
+- 기기별 경로와 함수는 `~/.zprofile.local` 또는 `~/.zshrc.local`에, 기기별 런타임 버전은 `~/.config/mise/config.local.toml`에 둡니다. mise 설정·데이터 경로를 바꿀 때는 `~/.zshenv`에서 지정하고 `mise config ls`로 읽는 설정을 확인하세요. 공통 설정은 [home/](home/)을 수정한 뒤 `apply`로 반영합니다.
 - 프로젝트가 `.nvmrc`, `.node-version`, `package.json`의 `packageManager` 또는 `mise.toml`로 버전을 지정하면 해당 디렉터리에서 `mise install`을 실행하세요. [전역 기본값](home/dot_config/mise/config.toml) · [프로젝트별 예외와 수동 복원](PLAN.md)
 - 에이전트 설정은 Codex CLI와 Claude Code를 설치한 뒤 `dotagents`의 `managed` 방식으로 연결합니다. [Claude Code 설치](https://code.claude.com/docs/en/setup) · [dotagents 설치](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md#managed-설치)
 
@@ -46,6 +46,6 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 추가한 �
 
 ## 상태와 저장소 변경 확인
 
-`./devsetup doctor`는 새 셸의 도구 경로와 홈 파일 차이를 확인하고, 로그인 셸에서는 mise가 선택한 Node·pnpm·Java를 실제로 실행합니다. 설치 중 건너뛴 파일은 `kept`로 표시합니다. 나중에 `doctor`를 따로 실행하면 그 파일도 차이로 보고합니다.
+`./devsetup doctor`는 로그인 셸과 비로그인 대화형 셸에서 Node·pnpm·Java가 mise가 선택한 실행 파일로 동작하는지 확인합니다. 설치 중 건너뛴 파일은 `kept`로 표시합니다. 나중에 `doctor`를 따로 실행하면 그 파일도 차이로 보고합니다.
 
 푸시 전에 `make check`로 셸 문법, 패키지 목록 형식, 민감 정보와 회귀 테스트를 검사하세요. 일부 도구가 없으면 건너뛴 테스트가 출력됩니다. 계정·인증 정보, 이메일·Git 신원, 내부 주소·프로젝트명, 개인 경로·실명과 로컬 설정은 기기에 둡니다. [공개 전환 절차](PLAN.md#공개-전환)

@@ -443,11 +443,32 @@ cmd_restore() {
 
 # Use a fresh environment for shell diagnostics and keep network settings for
 # installation. Both commands resolve mise's directories for the same home.
-clean_zsh() (
+run_in_target_home() (
+  local name
+  local -a environment=("HOME=$destination")
+  if [[ "$1" == -i ]]; then
+    shift
+    environment=(-i "HOME=$destination" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}" "TERM=${TERM:-xterm-256color}")
+    if [[ -n "${HOMEBREW_PREFIX:-}" ]]; then environment+=("HOMEBREW_PREFIX=$HOMEBREW_PREFIX"); fi
+    if [[ "$destination" -ef "$HOME" ]]; then
+      # Keep mise's directory layout when starting a shell with a fresh PATH.
+      for name in ${!XDG_@} ${!MISE_@}; do
+        case "$name" in
+          XDG_*_HOME|MISE_*_DIR|MISE_GLOBAL_CONFIG_FILE) environment+=("$name=${!name}") ;;
+        esac
+      done
+    fi
+  else
+    # Start the target shell outside any mise environment selected by the caller.
+    unset ZDOTDIR MISE_ENV MISE_NODE_VERSION MISE_PNPM_VERSION MISE_JAVA_VERSION
+    for name in ${!__MISE_@}; do unset "$name"; done
+    if [[ ! "$destination" -ef "$HOME" ]]; then
+      # A separate target home must not install into the invoking user's store.
+      for name in ${!XDG_@} ${!MISE_@}; do unset "$name"; done
+    fi
+  fi
   cd "$destination" || return 1
-  env -i HOME="$destination" USER="${USER:-}" LOGNAME="${LOGNAME:-}" TERM="${TERM:-xterm-256color}" \
-    ${HOMEBREW_PREFIX:+HOMEBREW_PREFIX="$HOMEBREW_PREFIX"} PATH="$CLEAN_PATH" \
-    MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 zsh "$@"
+  env "${environment[@]}" "$@"
 )
 
 cmd_doctor() {
@@ -471,15 +492,20 @@ cmd_doctor() {
   for mode in -lic -ic; do
     label="login shell"
     [[ "$mode" == -lic ]] || label="non-login interactive shell"
-    if ! output="$(clean_zsh "$mode" '
+    if ! output="$(run_in_target_home -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 zsh "$mode" '
+      [[ "$PWD" -ef "$HOME" ]] || cd -- "$HOME" || exit 1
       print -r -- "path=${(j.:.)path}"
       for tool in brew tmux mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done
-      if [[ -o login ]] && (( $+commands[mise] )); then
+      if (( $+commands[mise] )); then
         for tool in node pnpm java; do
           flag=--version
           [[ "$tool" != java ]] || flag=-version
-          if bin="$(mise which "$tool" 2>/dev/null)" && [[ -x "$bin" ]] &&
-            mise exec -- "$bin" "$flag" >/dev/null 2>&1; then
+          # Unix mise shims point at mise itself. Compare inodes to allow
+          # version aliases and shims while rejecting unrelated PATH entries.
+          if bin="$(command mise which "$tool" 2>/dev/null)" && [[ -x "$bin" ]] &&
+            resolved="$(whence "$tool")" && [[ "$resolved" == /* ]] &&
+            [[ "$resolved" -ef "$bin" || "$resolved" -ef "${commands[mise]}" ]] &&
+            "$resolved" "$flag" >/dev/null 2>&1; then
             print -r -- "runnable=$tool"
           fi
         done
@@ -494,12 +520,12 @@ cmd_doctor() {
         bad "$label does not find $tool"
       fi
     done
-    if [[ "$mode" == -lic ]] && grep -q '^mise=/' <<< "$output"; then
+    if grep -q '^mise=/' <<< "$output"; then
       for tool in node pnpm java; do
         if grep -Fxq "runnable=$tool" <<< "$output"; then
-          ok "mise can run $tool"
+          ok "$label runs the mise-managed $tool"
         else
-          bad "mise could not run $tool in the target home; check mise install"
+          bad "$label could not run the mise-managed $tool; check mise config ls, mise install and PATH"
         fi
       done
     fi
@@ -549,8 +575,10 @@ cmd_install() {
   cmd_apply kept_paths
   exec 9>&-  # Release the home lock before downloading runtimes.
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
-  # Run from the target home so a project in the caller's directory cannot select runtimes.
-  ( cd "$destination"; HOME="$destination" PATH="$(dirname "$mise"):$PATH" "$mise" install )
+  # Read the target's shell settings and select its home config even when a
+  # startup file changes directory. Leave network/proxy settings available.
+  run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 \
+    zsh -lic 'cd -- "$HOME" && exec "$1" install' zsh "$mise"
   cmd_doctor "$kept_paths"
 }
 

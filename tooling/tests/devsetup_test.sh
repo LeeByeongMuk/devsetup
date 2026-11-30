@@ -474,18 +474,20 @@ STUB
 printf '#!/bin/sh\nexit 0\n' > "$prefix/bin/tmux"
 cat > "$prefix/bin/mise" <<'STUB'
 #!/bin/sh
+tools="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes"
+config="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}/config.toml"
+case "${0##*/}" in node|pnpm|java) exec "$tools/${0##*/}" "$@" ;; esac
 case "$1" in
-  activate) exit 0 ;;
+  activate) echo 'path=("${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes" $path)' ;;
   install)
-    [ "$PWD" = "$HOME" ] && [ -f "$HOME/.config/mise/config.toml" ] || exit 1
+    [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ -x "$tools/node" ] && [ -z "${MISE_NODE_VERSION:-}" ] || exit 1
     touch "$HOME/mise-installed" ;;
   which)
-    [ "$PWD" = "$HOME" ] && [ "$MISE_OFFLINE" = 1 ] && [ "$MISE_AUTO_INSTALL" = 0 ] || exit 1
-    bin="$HOME/test-runtimes/$2"
+    [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ "$MISE_OFFLINE" = 1 ] && [ "$MISE_AUTO_INSTALL" = 0 ] || exit 1
+    bin="$tools/$2"
     [ -x "$bin" ] || exit 1
     printf '%s\n' "$bin"
     ;;
-  exec) shift 2; exec "$@" ;;
   *) exit 1 ;;
 esac
 STUB
@@ -504,7 +506,9 @@ run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor failed on an applied h
 grep -q '^ok: non-login interactive shell finds tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check tmux in a non-login shell'
 grep -q '^ok: login shell has ~/.local/bin on PATH once$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check ~/.local/bin'
 for tool in node pnpm java; do
-  grep -Fxq "ok: mise can run $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool"
+  for label in 'login shell' 'non-login interactive shell'; do
+    grep -Fxq "ok: $label runs the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool in $label"
+  done
 done
 
 echo 'scenario: install sets up the base group and checks runtimes from the destination home'
@@ -516,10 +520,29 @@ in_install_home() {
     XDG_STATE_HOME="$install_home/.local/state" "$devsetup" "$@"
 }
 : > "$DEVSETUP_TEST_ARGS"
-in_install_home install < /dev/null > "$TEST_ROOT/install.out"
+MISE_DATA_DIR="$TEST_ROOT/caller-only-data" XDG_CONFIG_HOME="$TEST_ROOT/caller-only-config" \
+  in_install_home install < /dev/null > "$TEST_ROOT/install.out"
 has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the base package group'
 [[ -f "$install_home/.zshrc" && -f "$install_home/mise-installed" ]] || fail 'install missed home files or runtimes'
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'install did not complete doctor'
+
+echo 'scenario: install and both shell diagnostics honor the current home runtime directories'
+mkdir "$install_home/custom data" "$install_home/custom config"
+mv "$install_home/test-runtimes" "$install_home/custom data/"
+cp "$install_home/.config/mise/config.toml" "$install_home/custom config/"
+HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/custom config" MISE_NODE_VERSION=caller-version \
+  in_install_home install < /dev/null > "$TEST_ROOT/install.out" || fail 'install or doctor ignored custom mise directories'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'doctor did not complete with custom directories'
+if HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/no-config" \
+    in_install_home doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor ignored an empty active config directory'; fi
+grep -Fq 'could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed a missing active config'
+cat > "$install_home/.zshenv" <<'EOF'
+export XDG_DATA_HOME="$HOME/custom data" MISE_CONFIG_DIR="$HOME/custom config"
+EOF
+MISE_DATA_DIR="$TEST_ROOT/caller-only-data" in_install_home install < /dev/null > "$TEST_ROOT/install.out" ||
+  fail 'install or doctor ignored the alternate home’s own shell settings'
+rm "$install_home/.zshenv"
+mv "$install_home/custom data/test-runtimes" "$install_home/"
 
 printf '%s\n' 'preserve this edit' > "$install_home/.zshrc"
 rm "$install_home/mise-installed"
@@ -567,10 +590,24 @@ mv "$home/test-runtimes/java" "$prefix/bin/java"
 printf '#!/bin/sh\nexit 1\n' > "$home/test-runtimes/pnpm"
 if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed with broken runtimes'; fi
 for tool in pnpm java; do
-  grep -Fq "error: mise could not run $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed a broken $tool"
+  for label in 'login shell' 'non-login interactive shell'; do
+    grep -Fq "error: $label could not run the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed a broken $tool in $label"
+  done
 done
 mv "$prefix/bin/java" "$home/test-runtimes/java"
 printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$home/test-runtimes/pnpm"
+echo 'scenario: doctor accepts mise shims and detects a shadowed tool in a non-login shell'
+mkdir "$home/test-shims" "$home/test-shadow"
+for tool in node pnpm java; do ln -s "$prefix/bin/mise" "$home/test-shims/$tool"; done
+printf '%s\n' 'path=("$HOME/test-shims" $path)' > "$home/.zshrc.local"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected working mise shims'
+printf '#!/bin/sh\nexit 0\n' > "$home/test-shadow/node"
+chmod +x "$home/test-shadow/node"
+printf '%s\n' '[[ -o login ]] || path=("$HOME/test-shadow" $path)' >> "$home/.zshrc.local"
+if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a shadowed node'; fi
+grep -Fq 'error: non-login interactive shell could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed the shadowed node'
+grep -Fqx 'ok: login shell runs the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor rejected the unaffected login shell'
+rm "$home/.zshrc.local"
 rm "$prefix/bin/tmux"
 if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without tmux'; fi
 grep -q '^error: non-login interactive shell does not find tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing tmux'
