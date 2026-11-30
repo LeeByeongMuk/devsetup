@@ -317,11 +317,21 @@ validate_restore_entry() {
   esac
 }
 
+# Ignore access time (reading the files can change it). Drop ls's filename
+# line and hash the ACL and hex-encoded xattrs, including on dangling links.
+restore_metadata_digest() {
+  {
+    stat -f '%p %u %g %f %z %Fm' "$1" &&
+      LC_ALL=C ls -bden "$1" | tail -n +2 &&
+      xattr -lsx "$1"
+  } | shasum -a 256
+}
+
 cmd_restore() {
   setup_paths
   lock_home
   local name="${1:-}" backup_dir kind mode path target tempdir
-  local snapshot recovery=''
+  local snapshot saved_metadata target_metadata recovery=''
   if [[ -z "$name" ]]; then
     if report_interrupted_backups; then
       fail "review the interrupted backup first; give a completed backup name to restore it explicitly"
@@ -354,7 +364,10 @@ cmd_restore() {
     target="$destination/$path"
     case "$kind" in
       file|link)
-        if matches_backup "$kind" "$mode" "$backup_dir/files/$path" "$target"; then
+        if matches_backup "$kind" "$mode" "$backup_dir/files/$path" "$target" &&
+            saved_metadata="$(restore_metadata_digest "$backup_dir/files/$path")" &&
+            target_metadata="$(restore_metadata_digest "$target")" &&
+            [[ "$saved_metadata" == "$target_metadata" ]]; then
           echo "already restored: $path"
           continue
         fi

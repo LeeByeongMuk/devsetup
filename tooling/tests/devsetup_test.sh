@@ -220,6 +220,7 @@ chmod 600 "$home/$keybindings"
 chmod 700 "$home/.config" "$home/.config/git" "$home/Library" "$home/Library/Application Support"
 printf '%s\n' 'export EXISTING=kept' > "$home/.zshrc"
 chmod 600 "$home/.zshrc"
+xattr -w devsetup.test old "$home/.zshrc"
 printf '%s\n' '# my own ignore rules' > "$home/.config/git/ignore"
 chmod 600 "$home/.config/git/ignore"
 printf '%s\n' '# linked profile' > "$home/profile-source"
@@ -270,6 +271,20 @@ grep -q '^left in place (added by apply): .tmux.conf$' <<< "$output" || fail 're
 [[ -f "$home/.tmux.conf" ]] || fail 'restore removed a file apply added'
 if run_home restore ../backups > /dev/null 2>&1; then fail 'restore accepted a path'; fi
 if run_home restore 19700101-000000 > /dev/null 2>&1; then fail 'restore accepted an unknown backup'; fi
+
+echo 'scenario: restore preserves metadata-only edits and puts back the saved attributes'
+xattr -w devsetup.test new "$home/.zshrc"
+chmod +a 'everyone allow readattr' "$home/.config/git/ignore"
+touch -ht 200001020304.05 "$home/.zprofile"
+edited_time="$(stat -f '%Fm' "$home/.zprofile")"
+output="$(run_home restore "$backup_name")"
+recovery="$(sed -n 's/^Pre-restore files: //p' <<< "$output")"
+[[ -d "$recovery" ]] || fail 'restore skipped metadata-only edits'
+[[ "$(xattr -p devsetup.test "$recovery/.zshrc")" == new && "$(xattr -p devsetup.test "$home/.zshrc")" == old ]] || fail 'restore lost a file xattr'
+ls -den "$recovery/.config/git/ignore" | grep -q 'allow readattr' || fail 'restore discarded the edited ACL'
+if ls -den "$home/.config/git/ignore" | grep -q 'allow readattr'; then fail 'restore kept the edited ACL'; fi
+[[ "$(stat -f '%Fm' "$recovery/.zprofile")" == "$edited_time" &&
+   "$(stat -f '%Fm' "$home/.zprofile")" == "$(stat -f '%Fm' "$backup_dir/files/.zprofile")" ]] || fail 'restore lost a link modification time'
 
 echo 'scenario: interrupted snapshots are visible and cannot be mistaken for the latest undo'
 pending="$(dirname "$backup_dir")/.pending.crash"
