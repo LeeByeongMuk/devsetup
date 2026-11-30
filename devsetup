@@ -6,6 +6,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 HOMEBREW_INSTALL_URL='https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh'
 CLEAN_PATH='/usr/bin:/bin:/usr/sbin:/sbin'
+VSCODE_KEYBINDINGS='Library/Application Support/Code/User/keybindings.json'
 
 fail() { echo "error: $*" >&2; exit 1; }
 
@@ -146,6 +147,8 @@ run_chezmoi() {
   done <<< "$dirs"
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
+    # The shortcut seed is previewed normally but published with link(2).
+    [[ "$1" != apply || "$path" != "$VSCODE_KEYBINDINGS" ]] || continue
     target="$destination/$path"
     if [[ -e "$target" && ! -f "$target" && ! -L "$target" ]]; then
       echo "error: move the directory or special file at $target before applying" >&2
@@ -155,6 +158,25 @@ run_chezmoi() {
   done <<< "$entries"
   [[ ${#targets[@]} -gt 0 ]] || return 0
   chezmoi_cli "$@" --recursive=false -- "${targets[@]}"
+}
+
+# Work inside the verified physical directory. link(2) publishes the complete
+# file only if no editor has already created that name during an apply prompt.
+seed_vscode_keybindings() {
+  local parent="${destination%/}/${VSCODE_KEYBINDINGS%/*}" name="${VSCODE_KEYBINDINGS##*/}" temp
+  seed_created="$(
+    cd -P -- "$parent" || exit 1
+    [[ "$PWD" == "$parent" ]] || fail "unsafe parent for VS Code shortcuts: $parent"
+    [[ ! -e "$name" && ! -L "$name" ]] || exit 0
+    temp="$(mktemp -d .devsetup-keybindings.XXXXXX)" || exit 1
+    trap 'rm -f "$temp/seed"; rmdir "$temp"' EXIT
+    cp "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/keybindings.json" "$temp/seed" || exit 1
+    if /bin/link "$temp/seed" "$name" 2>/dev/null; then
+      echo yes
+    elif [[ ! -e "$name" && ! -L "$name" ]]; then
+      fail "could not create VS Code shortcuts at $parent/$name"
+    fi
+  )"
 }
 
 # Keep the pre-apply snapshot and undo of one destination from racing each other.
@@ -226,6 +248,7 @@ finish_backup() {
   while IFS= read -r line; do
     [[ "${line:1:1}" == A ]] || continue
     path="${line:3}"
+    [[ "$path" != "$VSCODE_KEYBINDINGS" || "${seed_created:-}" == yes ]] || continue
     [[ -e "$destination/$path" || -L "$destination/$path" ]] || continue
     printf 'new\t-\t%s\n' "$path" >> "$staging/manifest.tsv"
   done <<< "$status_output"
@@ -243,7 +266,7 @@ finish_backup() {
 cmd_apply() {
   setup_chezmoi
   lock_home
-  local status_output staging='' result=0 interrupted=0
+  local status_output staging='' result=0 interrupted=0 seed_created=''
   local preserved_paths='' line path
   local done_marker="$state_root/chezmoi/apply.done"
   status_output="$(run_chezmoi status)"
@@ -262,9 +285,13 @@ cmd_apply() {
   trap 'interrupted=129' HUP
   rm -f "$done_marker"
   DEVSETUP_APPLY_DONE="$done_marker" run_chezmoi apply || result=$?
-  if [[ "$result" -eq 0 && "$interrupted" -eq 0 && ! -e "$done_marker" ]]; then
-    echo 'Home apply stopped at the conflict prompt.' >&2
-    result=1
+  if [[ "$result" -eq 0 && "$interrupted" -eq 0 ]]; then
+    if [[ -e "$done_marker" ]]; then
+      seed_vscode_keybindings || result=$?
+    else
+      echo 'Home apply stopped at the conflict prompt.' >&2
+      result=1
+    fi
   fi
   rm -f "$done_marker"
   finish_backup "$status_output"

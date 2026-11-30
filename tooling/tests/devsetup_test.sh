@@ -413,6 +413,11 @@ printf 'overwrite\n' | run_home apply > /dev/null 2>&1 || fail 'apply did not ac
 [[ -z "$(run_home status)" ]] || fail 'status is not empty after resolving the edit'
 [[ -L "$home/$keybindings" && ! -e "$home/$keybindings" ]] || fail 'apply replaced a linked VS Code profile'
 
+echo 'scenario: shortcuts created by an editor while apply waits belong to the editor'
+home="$TEST_ROOT/shortcuts-race"
+shortcut_parent="$home/${keybindings%/*}"
+mkdir -p "$shortcut_parent"
+echo 'original tmux' > "$home/.tmux.conf"
 answer_after_prompt() {
   local answer="$1" attempt
   shift
@@ -426,6 +431,27 @@ answer_after_prompt() {
   done
   fail 'timed out waiting for the real chezmoi conflict prompt'
 }
+chmod 600 "$TEST_ROOT/custom-keybindings"
+answer_after_prompt all-overwrite cp -p "$TEST_ROOT/custom-keybindings" "$home/$keybindings" |
+  run_home apply > "$TEST_ROOT/race.out" 2>&1 || fail 'apply failed after the editor saved its shortcuts'
+cmp -s "$TEST_ROOT/custom-keybindings" "$home/$keybindings" || fail 'apply replaced the concurrent edit'
+[[ "$(mode_of "$home/$keybindings")" == 600 ]] || fail 'apply changed the mode of the concurrent edit'
+race_manifest="$(find "$home/.local/state" -name manifest.tsv)"
+[[ -f "$race_manifest" ]] || fail 'the accepted .tmux.conf overwrite was not backed up'
+if grep -Fq "$keybindings" "$race_manifest"; then fail "apply claimed the editor's shortcuts in its backup"; fi
+
+echo 'scenario: shortcuts stay inside the target home when an editor replaces a parent with a link'
+echo 'another tmux edit' > "$home/.tmux.conf"
+rm "$home/$keybindings"
+mkdir "$TEST_ROOT/external-shortcuts"
+swap_shortcut_parent() {
+  mv "$shortcut_parent" "$home/original-user-dir" && ln -s "$TEST_ROOT/external-shortcuts" "$shortcut_parent"
+}
+: > "$TEST_ROOT/race.out"
+if answer_after_prompt all-overwrite swap_shortcut_parent | run_home apply > "$TEST_ROOT/race.out" 2>&1; then
+  fail 'apply accepted a newly symlinked VS Code parent'
+fi
+[[ -L "$shortcut_parent" && -z "$(ls -A "$TEST_ROOT/external-shortcuts")" ]] || fail 'the seed wrote through a new symlink'
 
 if ! command -v zsh >/dev/null 2>&1; then
   echo 'skip: doctor scenario (zsh is not installed)'
@@ -433,6 +459,7 @@ if ! command -v zsh >/dev/null 2>&1; then
   exit 0
 fi
 echo 'scenario: doctor passes on an applied home and names what is missing'
+home="$TEST_ROOT/empty home"
 prefix="$TEST_ROOT/doctor-prefix"
 mkdir -p "$prefix/bin"
 cat > "$prefix/bin/brew" <<STUB
