@@ -241,13 +241,23 @@ backup_name="$(run_home backups)"
 backup_dir="$(find "$home/.local/state/devsetup" -name "$backup_name" -type d)"
 [[ "$(mode_of "$backup_dir")" == 700 ]] || fail 'the backup directory is readable by others'
 
+echo 'scenario: restore preserves files and dangling links edited after apply'
+echo 'edited after apply' > "$home/.zshrc"
+chmod 640 "$home/.zshrc"
+rm "$home/.zprofile"
+ln -s 'missing new profile' "$home/.zprofile"
 run_home restore > "$TEST_ROOT/restore.out" || fail 'restore of the latest backup failed'
+recovery="$(sed -n 's/^Pre-restore files: //p' "$TEST_ROOT/restore.out")"
+[[ -d "$recovery" && "$(mode_of "$recovery")" == 700 ]] || fail 'restore did not report a private recovery directory'
+[[ "$(cat "$recovery/.zshrc")" == 'edited after apply' && "$(mode_of "$recovery/.zshrc")" == 640 ]] || fail 'restore lost the later edit or its permissions'
+[[ -L "$recovery/.zprofile" && "$(readlink "$recovery/.zprofile")" == 'missing new profile' ]] || fail 'restore lost the changed link'
 cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'restore did not bring back the content of .zshrc'
 [[ "$(mode_of "$home/.zshrc")" == 600 ]] || fail 'restore did not bring back the mode of .zshrc'
 [[ -L "$home/.zprofile" && "$(readlink "$home/.zprofile")" == profile-source ]] || fail 'restore did not bring back the linked .zprofile'
 [[ "$(cat "$home/.config/git/ignore")" == '# my own ignore rules' ]] || fail 'restore did not bring back the Git ignore file'
 grep -q '^restored: .zshrc$' "$TEST_ROOT/restore.out" || fail 'restore did not list .zshrc'
 output="$(run_home restore "$backup_name")"
+[[ "$output" != *'Pre-restore files:'* ]] || fail 'repeat restore made a redundant recovery directory'
 grep -q '^left in place (added by apply): .tmux.conf$' <<< "$output" || fail 'restore did not name the files apply added'
 [[ -f "$home/.tmux.conf" ]] || fail 'restore removed a file apply added'
 if run_home restore ../backups > /dev/null 2>&1; then fail 'restore accepted a path'; fi

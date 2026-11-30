@@ -320,7 +320,7 @@ cmd_restore() {
   setup_paths
   lock_home
   local name="${1:-}" backup_dir kind mode path target tempdir
-  local snapshot
+  local snapshot recovery=''
   if [[ -z "$name" ]]; then
     if report_interrupted_backups; then
       fail "review the interrupted backup first; give a completed backup name to restore it explicitly"
@@ -353,6 +353,20 @@ cmd_restore() {
     target="$destination/$path"
     case "$kind" in
       file|link)
+        if matches_backup "$kind" "$mode" "$backup_dir/files/$path" "$target"; then
+          echo "already restored: $path"
+          continue
+        fi
+        # Older manifests do not record what apply wrote. Save anything the
+        # restore will replace, including a link whose destination is missing.
+        if [[ -e "$target" || -L "$target" ]]; then
+          if [[ -z "$recovery" ]]; then
+            recovery="$(mktemp -d "$state_root/before-restore.XXXXXX")"
+            echo "Pre-restore files: $recovery"
+          fi
+          mkdir -p "$recovery/$(dirname "$path")"
+          cp -Pp "$target" "$recovery/$path" || fail "could not preserve $path before restoring"
+        fi
         mkdir -p "$(dirname "$target")"
         tempdir="$(mktemp -d "$(dirname "$target")/.devsetup-restore.XXXXXX")"
         if ! cp -Pp "$backup_dir/files/$path" "$tempdir/entry" || ! mv -fh "$tempdir/entry" "$target"; then
