@@ -172,6 +172,42 @@ done
 [[ "$(mode_of "$home/Library")" == 700 && "$(mode_of "$home/Library/Application Support")" == 700 ]] || fail 'Library was not created private'
 [[ "$(mode_of "$home/.config/git")" == 700 && "$(mode_of "$home/.config/git/ignore")" == 600 ]] || fail 'the Git ignore file was not created private'
 
+fixture_env=(env -i HOME="$home" XDG_CONFIG_HOME="$home/.config" PATH="$clean_path")
+
+echo 'scenario: Git ignores machine-local settings and keeps shared settings visible'
+git_repo="$TEST_ROOT/git-repo"
+fixture_git() { "${fixture_env[@]}" GIT_CONFIG_NOSYSTEM=1 git -C "$git_repo" "$@"; }
+mkdir "$git_repo"
+fixture_git init -q
+for path in nested/.claude/settings.local.json nested/mise.local.toml; do
+  fixture_git check-ignore -q -- "$path" || fail "Git did not ignore $path"
+done
+for path in nested/.claude/settings.json nested/mise.toml; do
+  if fixture_git check-ignore -q -- "$path"; then fail "Git ignored shared settings at $path"; fi
+done
+
+if tmux_bin="$(command -v tmux)"; then
+  echo 'scenario: tmux loads the mouse option from the applied home'
+  # A relative socket keeps long macOS temp paths out of the Unix socket name.
+  mouse="$(cd "$TEST_ROOT" && "${fixture_env[@]}" SHELL=/bin/sh TERM=dumb "$tmux_bin" \
+    -S tmux.sock -f "$home/.tmux.conf" start-server \; show-options -gv mouse \; kill-server)"
+  [[ "$mouse" == on ]] || fail 'tmux did not enable the mouse option'
+else
+  echo 'skip: tmux configuration (tmux is not installed)'
+fi
+
+ghostty="$(command -v ghostty || true)"
+[[ -n "$ghostty" ]] || ghostty=/Applications/Ghostty.app/Contents/MacOS/ghostty
+if [[ -x "$ghostty" ]]; then
+  echo 'scenario: Ghostty discovers the applied config and loads its theme'
+  # Core Foundation uses this override when Ghostty checks Application Support.
+  "${fixture_env[@]}" CFFIXED_USER_HOME="$home" "$ghostty" +validate-config
+  "${fixture_env[@]}" CFFIXED_USER_HOME="$home" "$ghostty" +show-config --no-pager > "$TEST_ROOT/ghostty.conf"
+  grep -Fxq 'theme = Atom One Dark' "$TEST_ROOT/ghostty.conf" || fail 'Ghostty did not load the configured theme'
+else
+  echo 'skip: Ghostty configuration (Ghostty is not installed)'
+fi
+
 echo 'scenario: existing files survive a skip, are backed up before an overwrite and come back on restore'
 home="$TEST_ROOT/existing home"
 mkdir -p "$home/.config/git" "$home/Library/Application Support"

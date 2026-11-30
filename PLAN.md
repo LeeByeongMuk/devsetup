@@ -14,7 +14,7 @@
 
 | 작업 | 완료 기준 |
 |---|---|
-| 첫 번째 Mac 작업본 대조 | tmux 마우스 설정과 테스트를 대조하고 Antigravity 설정·단축키에서 이관할 값을 선별한다. 두 에디터에서 각각 아래 표의 키 입력을 확인한다. |
+| 첫 번째 Mac의 에디터 설정 대조 | Antigravity 설정·단축키에서 이관할 값을 선별한다. VS Code와 Antigravity에서 각각 아래 표의 키 입력을 확인한다. |
 | 새 Mac에서 README 실행 | Homebrew와 Command Line Tools가 없는 상태에서 시작해 기본 패키지 검사를 통과한다. 홈 적용 후 새 로그인 셸과 비로그인 IDE 터미널에서 도구가 보이고 `./devsetup doctor`가 통과한다. 재적용 전 diff가 비는지 확인한다. |
 | 기존 Mac 전환 | 기기별 SDK 경로와 설치기가 추가한 줄을 로컬 override로 옮긴다. 두 종류의 셸에서 `type -a node pnpm`으로 mise가 선택되는지 확인한 뒤 중복 설치를 정리한다. 공통으로 쓸 전역 npm 도구가 있으면 mise 설정에 선언한다. |
 | 프로젝트에서 검증 | 웹 프로젝트의 루트와 하위 폴더에서 Node·패키지 관리자 버전을 대조하고 잠금 파일대로 설치해 테스트한다. IDE 태스크와 GitHub Desktop의 커밋 훅에서도 같은 Node가 실행되는지 확인한다. Android SDK가 갖춰진 두 번째 Mac에서 대표 앱을 디버그 빌드한다. |
