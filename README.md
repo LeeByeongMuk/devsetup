@@ -1,109 +1,49 @@
 # devsetup
 
-Apple Silicon Mac에서 zsh, tmux, Ghostty와 개발 도구를 복원한다. 기본 CLI는 [Brewfile](Brewfile), 홈 설정은 [chezmoi 원본](home/), Node·패키지 관리자·JDK는 [mise 설정](home/dot_config/mise/config.toml)으로 관리한다. 에이전트 규칙·스킬·훅은 `dotagents`가 맡는다.
+Apple Silicon Mac에 개발 도구를 설치하고 평소 쓰는 zsh, tmux, Ghostty와 VS Code 단축키를 복원합니다. 저장소를 받은 뒤 `./devsetup install`을 실행하면 기본 개발 환경이 준비됩니다.
 
-## 새 Mac에서 시작하기
+## 빠른 시작
 
-비공개 저장소에 처음 접근하는 Mac에서는 [Homebrew를 설치](https://docs.brew.sh/Installation)하고, 설치기가 출력하는 `brew shellenv` 안내를 현재 셸에 적용한 뒤 저장소를 받는다.
+처음 쓰는 Mac에서는 Homebrew를 설치하고 설치기가 안내하는 `brew shellenv`를 현재 터미널에 적용하세요. 이 저장소는 비공개이므로 복제하려면 GitHub 인증이 필요합니다. [Homebrew 설치 안내](https://docs.brew.sh/Installation)
 
 ```sh
 brew install gh
 gh auth login
 gh repo clone LeeByeongMuk/devsetup
-```
-
-Git의 HTTPS 인증이 이미 준비된 Mac에서는 `git clone https://github.com/LeeByeongMuk/devsetup.git`으로 받을 수 있다. Git은 macOS Command Line Tools에 포함된 것을 사용한다. 첫 실행에서 설치 창이 뜨면 설치 후 다시 실행한다.
-
-저장소를 받은 위치에서 아래 명령을 하나씩 실행한다. `packages check`에서 누락이 표시되면 다음 줄의 `install`로 설치한다.
-
-```sh
 cd devsetup
-./devsetup bootstrap          # Homebrew가 없을 때만 공식 설치 스크립트를 실행한다
-./devsetup packages check     # 기본 패키지 중 빠진 것을 본다
-./devsetup packages install   # 빠진 기본 패키지를 설치한다
-./devsetup status             # 홈 파일 중 달라질 것을 본다
-./devsetup diff               # 바뀔 내용을 본다
-./devsetup apply              # 바뀌는 기존 파일을 백업한 뒤 적용한다
 ```
 
-- 패키지 설치는 `brew bundle install --no-upgrade`를 쓴다. 설치에 필요한 의존성은 Homebrew가 업그레이드할 수 있다.
-- `apply`는 이 저장소가 쓴 적 없는 기존 파일과 적용 뒤에 직접 고친 파일마다 어떻게 할지 묻는다. `skip`한 파일은 이후 복원 대상에서도 빠진다.
-- 기존 상위 디렉터리의 권한은 보존한다. 관리할 파일 자리에 디렉터리가 있거나 상위 경로가 심볼릭 링크이면 `status`가 충돌 경로를 알려 주고 `apply`는 적용 전에 멈춘다.
-
-적용한 뒤에는 같은 디렉터리에서 `exec /bin/zsh -l`로 로그인 셸을 다시 시작하고 다음을 실행한다.
+Git 인증이 준비돼 있으면 `git clone https://github.com/LeeByeongMuk/devsetup.git`으로도 받을 수 있습니다. 저장소 루트에서 실행하세요.
 
 ```sh
-mise install                  # 전역 기본값인 Node LTS, pnpm, JDK LTS를 받는다
-./devsetup doctor             # 새 셸에서 brew, tmux, mise, chezmoi가 보이는지 확인한다
+./devsetup install
 ```
 
-## 되돌리기
+Homebrew 준비 → 기본 CLI 6개 설치 → 홈 설정 적용 → mise 런타임(Node LTS, pnpm, JDK LTS) 설치 → `doctor` 순으로 진행합니다. 중간에 실패하면 원인을 해결하고 같은 명령을 다시 실행하세요. 설치가 끝나면 새 터미널을 열거나 `exec /bin/zsh -l`로 현재 셸에 설정을 반영하세요.
 
-`apply`가 덮어쓴 파일과 심볼릭 링크는 대상 홈별로 백업한다. 기본 저장 위치는 `~/.local/state/devsetup/` 아래이며, `XDG_STATE_HOME`을 설정하면 그 아래의 `devsetup/`을 쓴다. `apply`가 출력하는 백업 경로와 이름으로 해당 실행을 찾을 수 있다.
+적용 전 차이를 보려면 `./devsetup packages install`로 기본 CLI를 준비한 뒤 `./devsetup diff`를 실행하세요. `apply`에서 기존 셸 설정과 충돌하면 `skip`으로 보존할 수 있습니다. VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 추가한 파일을 만듭니다. 기존 단축키에 이 동작만 추가하려면 기본 파일의 항목을 직접 복사하세요. [단축키 원본](home/private_Library/private_Application%20Support/private_Code/User/keybindings.json)
 
-```sh
-./devsetup backups            # 현재 대상 홈의 백업 목록
-./devsetup restore            # 현재 홈에서 가장 최근에 덮어쓴 파일들을 복원한다
-```
+## 선택 앱과 기기별 설정
 
-특정 백업을 선택하려면 `./devsetup restore` 뒤에 백업 이름을 붙인다. `restore`는 백업에 담긴 파일의 내용과 권한, 심볼릭 링크의 대상을 되돌린다. `apply`가 새로 만든 파일은 그대로 둔다. 이전 버전이 이 홈의 기본 경로인 `~/.local/state/devsetup/backups/`에 보관한 백업은 `manifest.tsv`가 있으면 이름을 지정해 복원할 수 있다.
+- 앱·글꼴·VS Code 확장 전체는 `./devsetup packages install apps`로, Ghostty 하나만 필요하면 `brew install --cask ghostty`로 설치합니다. 누락 목록만 보려면 `./devsetup packages check` 또는 `./devsetup packages check apps`를 실행하세요. 두 묶음 모두 `--no-upgrade`로 설치하며 새 패키지에 필요한 의존성은 갱신될 수 있습니다. [기본 CLI 목록](Brewfile) · [선택 앱 목록](Brewfile.apps)
+- 셸의 기기별 경로와 함수는 `~/.zprofile.local` 또는 `~/.zshrc.local`에, 이 Mac에서만 쓸 런타임 버전은 `~/.config/mise/config.local.toml`에 둡니다. 공통 설정은 [home/](home/)에서 수정한 뒤 `diff`와 `apply`로 반영합니다.
+- 프로젝트가 `.nvmrc`, `.node-version`, `package.json`의 `packageManager` 또는 `mise.toml`로 버전을 지정하면 해당 디렉터리에서 `mise install`을 실행하세요. [전역 기본값](home/dot_config/mise/config.toml) · [프로젝트별 예외와 수동 복원](PLAN.md)
+- 에이전트 설정은 Codex CLI와 Claude Code를 설치한 뒤 `dotagents`의 `managed` 방식으로 연결합니다. [Claude Code 설치](https://code.claude.com/docs/en/setup) · [dotagents 설치](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md#managed-설치)
 
-첫 번째 Mac의 `before-apply.*` 백업에는 적용 전 존재했던 파일이 모두 들어 있어, 적용을 건너뛴 파일도 포함된다. 이 형식은 파일별로 수동 복원한다. `./devsetup restore <백업 이름>`이 출력하는 `files/` 경로에서 원본을 찾는다. 당시 다른 `XDG_STATE_HOME`을 사용했다면 그 경로의 `devsetup/backups/` 아래에서 찾는다. 예를 들어 `.zshrc`를 복원할 때는 백업의 `files/.zshrc`와 현재 `~/.zshrc`를 비교하고 필요한 변경만 옮긴다. `initially-absent.txt`는 백업 당시 없었던 파일 목록이다.
+## 홈 설정 되돌리기
 
-전원 차단 등으로 백업 기록이 중단되면 `./devsetup backups`가 남아 있는 원본의 `.pending.*/files/` 경로를 표시한다. 여기에는 적용을 건너뛴 파일도 있을 수 있다. 현재 홈과 대조해 필요한 파일만 복구한 뒤 해당 `.pending.*` 디렉터리를 백업 목록 밖으로 옮긴다.
+`./devsetup backups`로 현재 홈의 백업을 확인하세요. `./devsetup restore`는 가장 최근에 덮어쓴 파일을, `./devsetup restore <백업 이름>`은 선택한 백업의 파일을 복원합니다. 내용·권한·심볼릭 링크가 복원되며 새로 추가한 파일은 남습니다. 복원 시 교체되는 현재 파일과 링크는 먼저 별도로 보관합니다. 적용 뒤 편집한 내용이 필요하면 출력된 `Pre-restore files` 경로에서 찾으세요.
 
-## 기기에만 두는 설정
+| 이전 백업이나 중단된 작업 | 복구 방법 |
+| --- | --- |
+| 첫 번째 Mac의 `before-apply.*` | 백업의 `files/`와 현재 홈을 비교해 필요한 파일만 복사합니다. 건너뛴 파일도 백업에 포함됩니다. `initially-absent.txt`는 당시 없던 파일 목록입니다. |
+| 이전 형식의 `manifest.tsv` | `~/.local/state/devsetup/backups/`에 있으면 백업 이름을 지정해 복원합니다. |
+| 적용 중 중단된 `.pending.*` | `backups`가 알려주는 `files/`에서 원본을 확인해 복구하고 해당 디렉터리를 백업 목록 밖으로 옮깁니다. |
 
-관리하는 파일을 직접 고치면 다음 `status`에서 차이로 나온다. 기기마다 다른 내용은 아래 파일에 둔다. 이 파일들은 저장소가 관리하지 않는다.
+기본 백업은 `~/.local/state/devsetup/` 아래에 있습니다. `XDG_STATE_HOME`을 따로 지정했다면 당시 경로의 `devsetup/` 아래를 확인하세요.
 
-| 파일 | 넣는 것 |
-|---|---|
-| `~/.zprofile.local`, `~/.zshrc.local` | 설치기가 시작 파일에 덧붙인 줄, SDK 경로, 이 기기에서만 쓰는 함수. 관리하는 시작 파일이 마지막에 읽는다. |
-| `~/.config/mise/config.local.toml` | 이 기기에서만 쓰는 전역 도구와 버전 |
+## 상태와 저장소 변경 확인
 
-모든 Mac에 적용할 변경은 `home/` 아래의 원본을 고친 뒤 다시 `diff`와 `apply`를 실행한다.
+`./devsetup doctor`는 새 로그인·비로그인 대화형 셸의 도구 경로와 홈 파일 차이를 확인하고, 로그인 셸에서는 mise가 선택한 Node·pnpm·Java를 실제로 실행합니다. 설치 중 `skip`한 파일에 차이가 남으면 진단 결과에도 표시됩니다.
 
-## Node와 JDK 버전
-
-- 아무것도 선언하지 않은 디렉터리에서는 전역 기본값인 Node LTS, pnpm 최신 안정판, JDK LTS를 쓴다.
-- 저장소에 `.nvmrc`, `.node-version`, `package.json`의 `packageManager`, `mise.toml`이 있으면 그 버전을 쓴다. 설치돼 있지 않은 버전은 그 디렉터리에서 `mise install`로 받는다.
-- 선언이 없는데 기본값으로 빌드되지 않는 저장소에는 `mise.local.toml`을 둔다. 공용 ignore 규칙이 이 파일을 Git에서 제외한다.
-
-```toml
-# mise.local.toml
-[tools]
-java = "temurin-17"
-```
-
-## 앱과 에디터
-
-[Brewfile.apps](Brewfile.apps)에 있는 앱·글꼴·VS Code 확장을 한꺼번에 설치하려면 아래 명령을 실행한다.
-
-```sh
-./devsetup packages check apps
-./devsetup packages install apps
-```
-
-- 개별 설치 명령은 항목 종류에 따라 다르다. 예를 들어 Herdr CLI는 `brew install herdr`, Ghostty는 `brew install --cask ghostty`, VS Code의 ESLint 확장은 VS Code 설치 후 `code --install-extension dbaeumer.vscode-eslint`로 설치한다.
-- Claude Code는 [네이티브 설치](https://code.claude.com/docs/en/setup)를 따른다. Codex와 Claude Code를 설치한 뒤 `dotagents`를 [managed 방식](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md#managed-설치)으로 설치한다.
-- App Store·DMG 앱의 배포처와 Android·iOS·컨테이너 프로젝트에서 추가할 도구는 [복원 계획](PLAN.md)에서 확인한다.
-
-## 검사
-
-```sh
-make check
-```
-
-셸 문법, Brewfile 형식, 민감 정보, 회귀 테스트를 확인한다. chezmoi나 mise가 없는 기기에서는 해당 시나리오를 건너뛰고 건너뛴 항목을 출력한다. 푸시하기 전에 실행한다.
-
-## 저장소에 넣지 않는 것
-
-이 저장소는 공개를 전제로 쓴다. 아래 항목은 기기에 두고 추적 파일, 커밋 메시지, PR 본문에 쓰지 않는다.
-
-- 토큰, 자격 증명 파일, SSH 키, 서비스 로그인 상태
-- Git 신원·서명 설정과 이메일 주소
-- macOS 계정명과 그 이름이 들어간 절대 경로. 경로는 `$HOME` 기준으로 쓴다.
-- 회사 내부 주소, 프로젝트 이름, 다른 사람의 실명
-- 기기별 경로와 로컬 override, MCP 접속 설정과 신뢰 프로젝트 목록
-
-`make check`가 이 가운데 기계적으로 찾을 수 있는 것을 검사한다. 공개 전환 절차는 [복원 계획](PLAN.md#민감-정보와-공개-전환)에 있다.
+푸시 전에 `make check`로 셸 문법, 패키지 목록 형식, 민감 정보와 회귀 테스트를 검사하세요. 일부 도구가 없으면 건너뛴 테스트가 출력됩니다. 계정·인증 정보, 이메일·Git 신원, 내부 주소·프로젝트명, 개인 경로·실명과 로컬 설정은 기기에 둡니다. [공개 전환 절차](PLAN.md#공개-전환)
