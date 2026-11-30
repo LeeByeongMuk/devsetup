@@ -1,0 +1,445 @@
+#!/usr/bin/env bash
+# Restore a development environment on an Apple Silicon Mac.
+# Runs on the bash 3.2 that macOS ships. See `./devsetup help`.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+HOMEBREW_INSTALL_URL='https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh'
+CLEAN_PATH='/usr/bin:/bin:/usr/sbin:/sbin'
+
+fail() { echo "error: $*" >&2; exit 1; }
+
+usage() {
+  cat <<'USAGE'
+Usage: ./devsetup COMMAND
+
+Packages
+  bootstrap                 Install Homebrew when it is missing
+  packages check [GROUP]    List the packages a Brewfile declares that are missing
+  packages install [GROUP]  Install missing packages with brew bundle --no-upgrade
+
+Home files
+  status                    List home files that differ from this repository
+  diff                      Show what apply would change
+  apply                     Back up the files apply would replace, then apply
+  backups                   List the backups apply has made
+  restore [BACKUP]          Put the files of a backup back (default: the latest)
+
+Checks
+  doctor                    Check packages, new shells and home files on this Mac
+
+GROUP is base (Brewfile, the default) or apps (Brewfile.apps).
+
+Environment
+  DEVSETUP_HOME   Home directory to manage (default: $HOME)
+  CHEZMOI_BIN     chezmoi executable (default: chezmoi)
+  BREW            brew executable (default: brew)
+USAGE
+}
+
+# Print the path of a tool. An explicit override must work; otherwise look on
+# PATH and then in the Homebrew prefix, which a new Mac has not put on PATH yet.
+find_tool() {
+  local name="$1" override="${2:-}" candidate
+  if [[ -n "$override" ]]; then
+    command -v "$override" 2>/dev/null || return 1
+    return 0
+  fi
+  for candidate in "$name" "${HOMEBREW_PREFIX:-/opt/homebrew}/bin/$name"; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      command -v "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+cmd_bootstrap() {
+  local brew installer
+  if brew="$(find_tool brew "${BREW:-}")"; then
+    echo "Homebrew is already installed: $brew"
+    return 0
+  fi
+  [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail "bootstrap supports Apple Silicon macOS only"
+  installer="${DEVSETUP_BREW_INSTALLER:-}"
+  if [[ -z "$installer" ]]; then
+    downloaded_installer="$(mktemp "${TMPDIR:-/tmp}/devsetup-homebrew.XXXXXX")"
+    trap 'rm -f "$downloaded_installer"' EXIT
+    installer="$downloaded_installer"
+    echo "Downloading the official Homebrew installer: $HOMEBREW_INSTALL_URL"
+    curl -fsSL "$HOMEBREW_INSTALL_URL" -o "$installer" || fail "could not download the Homebrew installer"
+  fi
+  # The installer asks for the password and installs the Command Line Tools.
+  /bin/bash "$installer"
+  brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew was not found after the installer finished"
+  eval "$("$brew" shellenv bash)"
+  echo "Homebrew is ready: $("$brew" --version | sed -n 1p)"
+  echo "Next: ./devsetup packages check"
+}
+
+brewfile_for() {
+  case "$1" in
+    base) printf '%s\n' "$REPO_ROOT/Brewfile" ;;
+    apps) printf '%s\n' "$REPO_ROOT/Brewfile.apps" ;;
+    *) fail "unknown package group: $1 (use base or apps)" ;;
+  esac
+}
+
+cmd_packages() {
+  local action="${1:-}" group="${2:-base}" file brew
+  case "$action" in
+    check|install) ;;
+    *) fail "usage: ./devsetup packages check|install [base|apps]" ;;
+  esac
+  file="$(brewfile_for "$group")"
+  brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew is not installed; run ./devsetup bootstrap"
+  if [[ "$action" == check ]]; then
+    # A check only reads; keep Homebrew from updating itself first.
+    HOMEBREW_NO_AUTO_UPDATE=1 exec "$brew" bundle check --verbose --no-upgrade --file="$file"
+  fi
+  exec "$brew" bundle install --no-upgrade --file="$file"
+}
+
+# Scope both chezmoi's history and undo snapshots to one physical home.
+setup_paths() {
+  destination="${DEVSETUP_HOME:-$HOME}"
+  [[ "$destination" == /* && -d "$destination" ]] || fail "home directory must be an existing absolute path: $destination"
+  destination="$(cd "$destination" && pwd -P)"
+  local state_base="${XDG_STATE_HOME:-$destination/.local/state}" home_id
+  [[ "$state_base" == /* ]] || fail "XDG_STATE_HOME must be absolute"
+  home_id="$(printf '%s' "$destination" | shasum -a 256 | cut -d' ' -f1)"
+  state_root="$state_base/devsetup/homes/$home_id"
+  backups_root="$state_root/backups"
+  legacy_backups="$destination/.local/state/devsetup/backups"
+}
+
+setup_chezmoi() {
+  setup_paths
+  chezmoi="$(find_tool chezmoi "${CHEZMOI_BIN:-}")" || fail "chezmoi is not installed; run ./devsetup packages install"
+  ( umask 077; mkdir -p "$state_root/chezmoi" )
+  local config="$state_root/chezmoi/config.toml"
+  [[ -e "$config" ]] || printf '%s\n' '# devsetup passes its chezmoi settings on the command line.' > "$config"
+  chezmoi_args=(
+    --source "$REPO_ROOT" --destination "$destination" --config "$config"
+    --persistent-state "$state_root/chezmoi/state.boltdb" --cache "$state_root/chezmoi/cache"
+    --working-tree "$REPO_ROOT" --mode file --no-pager --no-tty --use-builtin-diff --less-interactive
+  )
+}
+
+chezmoi_cli() { HOME="$destination" "$chezmoi" "${chezmoi_args[@]}" "$@"; }
+
+# An existing parent directory belongs to the user. Omitting it from the target
+# list preserves its mode. Missing directories still get the source's mode.
+run_chezmoi() {
+  local dirs entries path target
+  local -a targets
+  targets=()
+  dirs="$(chezmoi_cli managed --include=dirs)" || return 1
+  entries="$(chezmoi_cli managed --exclude=dirs)" || return 1
+  while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    target="$destination/$path"
+    if [[ -L "$target" || ( -e "$target" && ! -d "$target" ) ]]; then
+      echo "error: expected an ordinary parent directory at $target; move it before applying" >&2
+      return 1
+    fi
+    [[ -d "$target" ]] || targets+=("$target")
+  done <<< "$dirs"
+  while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    target="$destination/$path"
+    if [[ -e "$target" && ! -f "$target" && ! -L "$target" ]]; then
+      echo "error: move the directory or special file at $target before applying" >&2
+      return 1
+    fi
+    targets+=("$target")
+  done <<< "$entries"
+  [[ ${#targets[@]} -gt 0 ]] || return 0
+  chezmoi_cli "$@" --recursive=false -- "${targets[@]}"
+}
+
+# Keep the pre-apply snapshot and undo of one destination from racing each other.
+try_home_lock() {
+  ( umask 077; mkdir -p "$state_root" ) || return 1
+  exec 9>>"$state_root/home.lock" || return 1
+  # The shell keeps fd 9 open. Its flock is released even if the process dies.
+  /usr/bin/perl -MFcntl=:flock -e '
+    open my $lock, ">&=9" or die "open lock fd: $!";
+    flock($lock, LOCK_EX | LOCK_NB) or exit 1;
+  '
+}
+
+lock_home() {
+  try_home_lock || fail "cannot lock $destination for apply or restore; check for an active operation"
+}
+
+# Stage the original files before chezmoi asks which changes to apply.
+stage_backup() {
+  local status_output="$1" line action path target
+  while IFS= read -r line; do
+    action="${line:1:1}"
+    [[ "$action" == M || "$action" == D ]] || continue
+    path="${line:3}"
+    target="$destination/$path"
+    if [[ -z "$staging" ]]; then
+      ( umask 077; mkdir -p "$backups_root" )
+      staging="$(mktemp -d "$backups_root/.pending.XXXXXX")"
+    fi
+    mkdir -p "$staging/files/$(dirname "$path")"
+    [[ -L "$target" || -f "$target" ]] || fail "expected an existing file at $target"
+    cp -Pp "$target" "$staging/files/$path"
+    if [[ -L "$target" ]]; then
+      printf 'link\t-\t%s\n' "$path"
+    else
+      printf 'file\t%s\t%s\n' "$(stat -f '%Lp' "$target")" "$path"
+    fi >> "$staging/candidates.tsv"
+  done <<< "$status_output"
+}
+
+matches_backup() {
+  local kind="$1" mode="$2" saved="$3" target="$4"
+  if [[ "$kind" == link ]]; then
+    [[ -L "$target" && "$(readlink "$saved")" == "$(readlink "$target")" ]]
+  else
+    [[ -f "$target" && ! -L "$target" && "$(stat -f '%Lp' "$target")" == "$mode" ]] && cmp -s "$saved" "$target"
+  fi
+}
+
+# Publish only changes chezmoi actually made, including after a partial apply.
+finish_backup() {
+  local status_output="$1" kind mode path target saved line base name sequence=0
+  [[ -n "$staging" ]] || return 0
+  while IFS=$'\t' read -r kind mode path; do
+    target="$destination/$path"
+    saved="$staging/files/$path"
+    if matches_backup "$kind" "$mode" "$saved" "$target"; then
+      rm -f "$saved"
+    else
+      printf '%s\t%s\t%s\n' "$kind" "$mode" "$path" >> "$staging/manifest.tsv"
+    fi
+  done < "$staging/candidates.tsv"
+  rm "$staging/candidates.tsv"
+  if [[ ! -s "$staging/manifest.tsv" ]]; then
+    rm -r "$staging"
+    return 0
+  fi
+  while IFS= read -r line; do
+    [[ "${line:1:1}" == A ]] || continue
+    path="${line:3}"
+    [[ -e "$destination/$path" || -L "$destination/$path" ]] || continue
+    printf 'new\t-\t%s\n' "$path" >> "$staging/manifest.tsv"
+  done <<< "$status_output"
+  base="$(date +%Y%m%d-%H%M%S)"
+  name="$base"
+  while [[ -e "$backups_root/$name" ]]; do
+    sequence=$((sequence + 1))
+    name="$(printf '%s-%06d' "$base" "$sequence")"
+  done
+  mv "$staging" "$backups_root/$name"
+  echo "Backup: $backups_root/$name"
+  echo "Undo with: ./devsetup restore $name"
+}
+
+cmd_apply() {
+  setup_chezmoi
+  lock_home
+  local status_output staging='' result=0 interrupted=0
+  status_output="$(run_chezmoi status)"
+  if [[ -z "$status_output" ]]; then
+    echo "Home files already match this repository."
+    return 0
+  fi
+  # Until staging finishes, chezmoi has not written any destination files.
+  trap '[[ -z "${staging:-}" ]] || rm -r "$staging"' EXIT
+  stage_backup "$status_output"
+  trap - EXIT
+  # An interrupt at a later conflict prompt can follow successful writes.
+  # Allow the foreground chezmoi to exit, then finish the undo manifest.
+  trap 'interrupted=130' INT
+  trap 'interrupted=143' TERM
+  trap 'interrupted=129' HUP
+  run_chezmoi apply || result=$?
+  finish_backup "$status_output"
+  trap - INT TERM HUP
+  [[ "$interrupted" -eq 0 ]] || return "$interrupted"
+  return "$result"
+}
+
+# Call with the home lock held so an active snapshot is never reported here.
+report_interrupted_backups() {
+  local pending found=1
+  for pending in "$backups_root"/.pending.*; do
+    [[ -d "$pending" ]] || continue
+    echo "Interrupted backup: inspect saved originals in $pending/files/" >&2
+    found=0
+  done
+  return "$found"
+}
+
+cmd_backups() {
+  setup_paths
+  [[ -d "$backups_root" ]] || return 0
+  if try_home_lock; then
+    report_interrupted_backups || :
+  fi
+  ls -1 "$backups_root"
+}
+
+check_parents() {
+  local root="$1" path="$2" parent
+  while [[ "$path" == */* ]]; do
+    path="${path%/*}"
+    parent="$root/$path"
+    [[ ! -L "$parent" && ( ! -e "$parent" || -d "$parent" ) ]] || fail "unsafe parent in restore: $parent"
+  done
+}
+
+validate_restore_entry() {
+  local kind="$1" mode="$2" path="$3" target saved
+  [[ -n "$path" && "$path" != /* && "/$path/" != */../* && "/$path/" != */./* ]] || fail "unsafe path in backup: $path"
+  [[ "$kind" != new ]] || return 0
+  check_parents "$destination" "$path"
+  target="$destination/$path"
+  case "$kind" in
+    file|link)
+      check_parents "$backup_dir/files" "$path"
+      saved="$backup_dir/files/$path"
+      if [[ "$kind" == link ]]; then
+        [[ -L "$saved" ]] || fail "missing link in backup: $path"
+      else
+        [[ -f "$saved" && ! -L "$saved" ]] || fail "missing file in backup: $path"
+      fi
+      [[ ! -e "$target" || -L "$target" || -f "$target" ]] || fail "move the directory or special file at $target before restoring"
+      ;;
+    dir) [[ -d "$target" && ! -L "$target" && "$mode" =~ ^[0-7]{1,4}$ ]] || fail "cannot restore directory mode at $target" ;;
+    *) fail "unknown entry in the backup manifest: $kind" ;;
+  esac
+}
+
+cmd_restore() {
+  setup_paths
+  lock_home
+  local name="${1:-}" backup_dir kind mode path target tempdir
+  if [[ -z "$name" ]]; then
+    if report_interrupted_backups; then
+      fail "review the interrupted backup first; give a completed backup name to restore it explicitly"
+    fi
+    [[ -d "$backups_root" ]] && name="$(ls -1 "$backups_root" | LC_ALL=C sort | tail -n 1)"
+    [[ -n "$name" ]] || fail "no backup found in $backups_root"
+    backup_dir="$backups_root/$name"
+  else
+    [[ "$name" != */* && "$name" != .* ]] || fail "give a backup name, not a path: $name"
+    backup_dir="$backups_root/$name"
+    if [[ ! -d "$backup_dir" ]]; then
+      backup_dir="$legacy_backups/$name"
+    fi
+  fi
+  [[ -f "$backup_dir/manifest.tsv" ]] || fail "backup not found: $name"
+  while IFS=$'\t' read -r kind mode path; do
+    validate_restore_entry "$kind" "$mode" "$path"
+  done < "$backup_dir/manifest.tsv"
+  while IFS=$'\t' read -r kind mode path; do
+    # A previous entry in a legacy manifest may just have restored a symlink.
+    validate_restore_entry "$kind" "$mode" "$path"
+    target="$destination/$path"
+    case "$kind" in
+      file|link)
+        mkdir -p "$(dirname "$target")"
+        tempdir="$(mktemp -d "$(dirname "$target")/.devsetup-restore.XXXXXX")"
+        if ! cp -Pp "$backup_dir/files/$path" "$tempdir/entry" || ! mv -fh "$tempdir/entry" "$target"; then
+          rm -r "$tempdir"
+          fail "could not restore $path"
+        fi
+        rmdir "$tempdir"
+        echo "restored: $path"
+        ;;
+      dir) chmod "$mode" "$target"; echo "restored mode $mode: $path" ;;
+      new) echo "left in place (added by apply): $path" ;;
+    esac
+  done < "$backup_dir/manifest.tsv"
+}
+
+# Start zsh the way a new terminal would, without this process's environment.
+# HOMEBREW_PREFIX passes through so a non-default prefix is checked as used.
+clean_zsh() {
+  env -i HOME="$destination" USER="${USER:-}" LOGNAME="${LOGNAME:-}" TERM="${TERM:-xterm-256color}" \
+    ${HOMEBREW_PREFIX:+HOMEBREW_PREFIX="$HOMEBREW_PREFIX"} PATH="$CLEAN_PATH" zsh "$@"
+}
+
+cmd_doctor() {
+  setup_paths
+  local failures=0 brew mode label tool output errors local_bin_count
+  ok() { echo "ok: $*"; }
+  bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
+
+  if brew="$(find_tool brew "${BREW:-}")"; then
+    if HOMEBREW_NO_AUTO_UPDATE=1 "$brew" bundle check --no-upgrade --file="$REPO_ROOT/Brewfile" >/dev/null 2>&1; then
+      ok "base packages are installed"
+    else
+      bad "base packages are missing; run ./devsetup packages check"
+    fi
+  else
+    bad "Homebrew is not installed; run ./devsetup bootstrap"
+  fi
+
+  errors="$(mktemp "${TMPDIR:-/tmp}/devsetup-doctor.XXXXXX")"
+  for mode in -lic -ic; do
+    label="login shell"
+    [[ "$mode" == -lic ]] || label="non-login interactive shell"
+    if ! output="$(clean_zsh "$mode" 'print -r -- "path=${(j.:.)path}"; for tool in brew tmux mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done' 2>"$errors")"; then
+      bad "$label did not start"
+      continue
+    fi
+    for tool in brew tmux mise chezmoi; do
+      if grep -q "^$tool=/" <<< "$output"; then
+        ok "$label finds $tool"
+      else
+        bad "$label does not find $tool"
+      fi
+    done
+    local_bin_count="$(grep '^path=' <<< "$output" | tr ':' '\n' | sed 's/^path=//' | grep -c -x -F "$destination/.local/bin" || true)"
+    if [[ "$local_bin_count" == 1 ]]; then
+      ok "$label has ~/.local/bin on PATH once"
+    else
+      bad "$label has ~/.local/bin on PATH $local_bin_count times"
+    fi
+    if [[ -s "$errors" ]]; then
+      bad "$label writes errors while starting"
+    fi
+  done
+  rm -f "$errors"
+
+  if chezmoi="$(find_tool chezmoi "${CHEZMOI_BIN:-}")"; then
+    setup_chezmoi
+    if ! output="$(run_chezmoi status)"; then
+      bad "could not check home files with chezmoi"
+    elif [[ -z "$output" ]]; then
+      ok "home files match this repository"
+    else
+      bad "home files differ; run ./devsetup diff"
+    fi
+  else
+    bad "chezmoi is not installed; run ./devsetup packages install"
+  fi
+
+  if [[ "$failures" -gt 0 ]]; then
+    echo "$failures check(s) failed." >&2
+    return 1
+  fi
+  echo "All doctor checks passed."
+}
+
+command_name="${1:-help}"
+[[ $# -eq 0 ]] || shift
+case "$command_name" in
+  help|-h|--help) usage ;;
+  bootstrap) cmd_bootstrap ;;
+  packages) cmd_packages "$@" ;;
+  status) setup_chezmoi; run_chezmoi status ;;
+  diff) setup_chezmoi; run_chezmoi diff ;;
+  apply) cmd_apply ;;
+  backups) cmd_backups ;;
+  restore) cmd_restore "$@" ;;
+  doctor) cmd_doctor ;;
+  *) usage >&2; fail "unknown command: $command_name" ;;
+esac

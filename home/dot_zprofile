@@ -1,0 +1,19 @@
+# Login shells. Managed by devsetup: put machine-specific lines in
+# ~/.zprofile.local, which is read last.
+
+typeset -U path PATH
+
+# Homebrew on Apple Silicon. /etc/zprofile has already run path_helper.
+if [[ -x ${HOMEBREW_PREFIX:-/opt/homebrew}/bin/brew ]]; then
+  eval "$(${HOMEBREW_PREFIX:-/opt/homebrew}/bin/brew shellenv zsh)"
+fi
+
+# Shims let editors, IDE tasks and Git hooks that start outside an interactive
+# shell find the Node and JDK versions mise selects.
+if (( $+commands[mise] )); then
+  eval "$(mise activate zsh --shims)"
+fi
+
+if [[ -r ~/.zprofile.local ]]; then
+  source ~/.zprofile.local
+fi

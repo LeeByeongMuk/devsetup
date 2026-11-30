@@ -1,0 +1,8 @@
+.DS_Store
+.idea/
+.vscode/
+
+# Local agent state can hold machine paths and permissions.
+.claude/
+.codex/
+.gemini/

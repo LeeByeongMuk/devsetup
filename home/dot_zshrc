@@ -1,0 +1,30 @@
+# Interactive shells. Managed by devsetup: put machine-specific lines in
+# ~/.zshrc.local, which is read last.
+
+typeset -U path PATH
+
+# A terminal that did not inherit a login environment, as some IDE terminals
+# do not, still needs Homebrew.
+if (( ! $+commands[brew] )) && [[ -x ${HOMEBREW_PREFIX:-/opt/homebrew}/bin/brew ]]; then
+  eval "$(${HOMEBREW_PREFIX:-/opt/homebrew}/bin/brew shellenv zsh)"
+fi
+
+# Personal executables, including the native Claude Code install.
+path=(~/.local/bin $path)
+
+if [[ -d ~/.bun/bin ]]; then
+  export BUN_INSTALL=~/.bun
+  path=($BUN_INSTALL/bin $path)
+  if [[ -s $BUN_INSTALL/_bun ]]; then
+    source $BUN_INSTALL/_bun
+  fi
+fi
+
+# mise switches Node, package managers and JDKs to what each project declares.
+if (( $+commands[mise] )); then
+  eval "$(mise activate zsh)"
+fi
+
+if [[ -r ~/.zshrc.local ]]; then
+  source ~/.zshrc.local
+fi
