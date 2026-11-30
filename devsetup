@@ -118,10 +118,8 @@ setup_chezmoi() {
   setup_paths
   chezmoi="$(find_tool chezmoi "${CHEZMOI_BIN:-}")" || fail "chezmoi is not installed; run ./devsetup packages install"
   ( umask 077; mkdir -p "$state_root/chezmoi" )
-  local config="$state_root/chezmoi/config.toml"
-  [[ -e "$config" ]] || printf '%s\n' '# devsetup passes its chezmoi settings on the command line.' > "$config"
   chezmoi_args=(
-    --source "$REPO_ROOT" --destination "$destination" --config "$config"
+    --source "$REPO_ROOT" --destination "$destination" --config "$REPO_ROOT/tooling/chezmoi.toml"
     --persistent-state "$state_root/chezmoi/state.boltdb" --cache "$state_root/chezmoi/cache"
     --working-tree "$REPO_ROOT" --mode file --no-pager --no-tty --use-builtin-diff --less-interactive
   )
@@ -214,6 +212,7 @@ finish_backup() {
     target="$destination/$path"
     saved="$staging/files/$path"
     if matches_backup "$kind" "$mode" "$saved" "$target"; then
+      preserved_paths+="$path"$'\n'
       rm -f "$saved"
     else
       printf '%s\t%s\t%s\n' "$kind" "$mode" "$path" >> "$staging/manifest.tsv"
@@ -245,6 +244,8 @@ cmd_apply() {
   setup_chezmoi
   lock_home
   local status_output staging='' result=0 interrupted=0
+  local preserved_paths='' line path
+  local done_marker="$state_root/chezmoi/apply.done"
   status_output="$(run_chezmoi status)"
   if [[ -z "$status_output" ]]; then
     echo "Home files already match this repository."
@@ -259,10 +260,27 @@ cmd_apply() {
   trap 'interrupted=130' INT
   trap 'interrupted=143' TERM
   trap 'interrupted=129' HUP
-  run_chezmoi apply || result=$?
+  rm -f "$done_marker"
+  DEVSETUP_APPLY_DONE="$done_marker" run_chezmoi apply || result=$?
+  if [[ "$result" -eq 0 && "$interrupted" -eq 0 && ! -e "$done_marker" ]]; then
+    echo 'Home apply stopped at the conflict prompt.' >&2
+    result=1
+  fi
+  rm -f "$done_marker"
   finish_backup "$status_output"
   trap - INT TERM HUP
   [[ "$interrupted" -eq 0 ]] || return "$interrupted"
+  if [[ "$result" -eq 0 && -n "${1:-}" ]]; then
+    # Skipping a previously deleted file leaves it absent, with no staged copy.
+    while IFS= read -r line; do
+      [[ "${line:1:1}" == A ]] || continue
+      path="${line:3}"
+      if [[ ! -e "$destination/$path" && ! -L "$destination/$path" ]]; then
+        preserved_paths+="$path"$'\n'
+      fi
+    done <<< "$status_output"
+    printf -v "$1" '%s' "$preserved_paths"
+  fi
   return "$result"
 }
 
@@ -396,8 +414,8 @@ cmd_restore() {
   done < "$backup_dir/manifest.tsv"
 }
 
-# Start zsh the way a new terminal would, without this process's environment.
-# HOMEBREW_PREFIX passes through so a non-default prefix is checked as used.
+# Use a fresh environment for shell diagnostics and keep network settings for
+# installation. Both commands resolve mise's directories for the same home.
 clean_zsh() (
   cd "$destination" || return 1
   env -i HOME="$destination" USER="${USER:-}" LOGNAME="${LOGNAME:-}" TERM="${TERM:-xterm-256color}" \
@@ -407,6 +425,7 @@ clean_zsh() (
 
 cmd_doctor() {
   setup_paths
+  local kept_paths="${1:-}" line
   local failures=0 brew mode label tool output errors local_bin_count
   ok() { echo "ok: $*"; }
   bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
@@ -476,7 +495,13 @@ cmd_doctor() {
     elif [[ -z "$output" ]]; then
       ok "home files match this repository"
     else
-      bad "home files differ; run ./devsetup diff"
+      while IFS= read -r line; do
+        if grep -Fxq -- "${line:3}" <<< "$kept_paths"; then
+          echo "kept: ${line:3}"
+        else
+          bad "home files differ: ${line:3}; run ./devsetup diff"
+        fi
+      done <<< "$output"
     fi
   else
     bad "chezmoi is not installed; run ./devsetup packages install"
@@ -490,15 +515,16 @@ cmd_doctor() {
 }
 
 cmd_install() {
-  local mise
+  local mise kept_paths=''
   setup_paths
   ( cmd_bootstrap )
   ( cmd_packages install )
-  ( cmd_apply )
+  cmd_apply kept_paths
+  exec 9>&-  # Release the home lock before downloading runtimes.
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
   # Run from the target home so a project in the caller's directory cannot select runtimes.
   ( cd "$destination"; HOME="$destination" PATH="$(dirname "$mise"):$PATH" "$mise" install )
-  cmd_doctor
+  cmd_doctor "$kept_paths"
 }
 
 command_name="${1:-help}"

@@ -21,7 +21,9 @@ Git 인증이 준비돼 있으면 `git clone https://github.com/LeeByeongMuk/dev
 
 Homebrew 준비 → 기본 CLI 6개 설치 → 홈 설정 적용 → mise 런타임(Node LTS, pnpm, JDK LTS) 설치 → `doctor` 순으로 진행합니다. 중간에 실패하면 원인을 해결하고 같은 명령을 다시 실행하세요. 설치가 끝나면 새 터미널을 열거나 `exec /bin/zsh -l`로 현재 셸에 설정을 반영하세요.
 
-적용 전 차이를 보려면 `./devsetup packages install`로 기본 CLI를 준비한 뒤 `./devsetup diff`를 실행하세요. `apply`에서 기존 셸 설정과 충돌하면 `skip`으로 보존할 수 있습니다. VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 추가한 파일을 만듭니다. 기존 단축키에 이 동작만 추가하려면 기본 파일의 항목을 직접 복사하세요. [단축키 원본](home/private_Library/private_Application%20Support/private_Code/User/keybindings.json)
+적용 전 차이를 보려면 `./devsetup packages install` 후 `./devsetup diff`를 실행하세요. 설치 중 충돌하면 `skip`은 해당 파일을 보존하고 다음 단계로 진행합니다. `quit`은 설치를 중단합니다. 그 전에 덮어쓴 파일은 `./devsetup restore`로 복원할 수 있습니다.
+
+VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 추가한 파일을 만듭니다. 기존 파일에는 원하는 항목만 직접 복사하세요. [단축키 원본](home/private_Library/private_Application%20Support/private_Code/User/keybindings.json)
 
 ## 선택 앱과 기기별 설정
 
@@ -44,6 +46,6 @@ Homebrew 준비 → 기본 CLI 6개 설치 → 홈 설정 적용 → mise 런타
 
 ## 상태와 저장소 변경 확인
 
-`./devsetup doctor`는 새 로그인·비로그인 대화형 셸의 도구 경로와 홈 파일 차이를 확인하고, 로그인 셸에서는 mise가 선택한 Node·pnpm·Java를 실제로 실행합니다. 설치 중 `skip`한 파일에 차이가 남으면 진단 결과에도 표시됩니다.
+`./devsetup doctor`는 새 셸의 도구 경로와 홈 파일 차이를 확인하고, 로그인 셸에서는 mise가 선택한 Node·pnpm·Java를 실제로 실행합니다. 설치 중 건너뛴 파일은 `kept`로 표시합니다. 나중에 `doctor`를 따로 실행하면 그 파일도 차이로 보고합니다.
 
 푸시 전에 `make check`로 셸 문법, 패키지 목록 형식, 민감 정보와 회귀 테스트를 검사하세요. 일부 도구가 없으면 건너뛴 테스트가 출력됩니다. 계정·인증 정보, 이메일·Git 신원, 내부 주소·프로젝트명, 개인 경로·실명과 로컬 설정은 기기에 둡니다. [공개 전환 절차](PLAN.md#공개-전환)

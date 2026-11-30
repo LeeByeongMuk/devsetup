@@ -119,11 +119,11 @@ STUB
 chmod +x "$stub_chezmoi"
 mkdir "$TEST_ROOT/stub-home"
 env PATH="$clean_path" DEVSETUP_HOME="$TEST_ROOT/stub-home" XDG_STATE_HOME="$TEST_ROOT/stub-state" CHEZMOI_BIN="$stub_chezmoi" "$devsetup" diff
-config_path="$(awk '$0 == "--config" { getline; print; exit }' "$DEVSETUP_TEST_ARGS")"
-[[ "$config_path" == "$TEST_ROOT/stub-state/devsetup/"*/config.toml ]] || fail 'chezmoi config is outside the chosen state directory'
-chezmoi_state_dir="${config_path%/*}"
+state_path="$(awk '$0 == "--persistent-state" { getline; print; exit }' "$DEVSETUP_TEST_ARGS")"
+[[ "$state_path" == "$TEST_ROOT/stub-state/devsetup/"*/state.boltdb ]] || fail 'chezmoi state is outside the chosen state directory'
+chezmoi_state_dir="${state_path%/*}"
 for value in --source "$REPO_ROOT" --destination "$TEST_ROOT/stub-home" \
-  "$chezmoi_state_dir/state.boltdb" "$chezmoi_state_dir/cache" --less-interactive --no-tty diff; do
+  "$REPO_ROOT/tooling/chezmoi.toml" "$chezmoi_state_dir/cache" --less-interactive --no-tty diff; do
   has_argument "$value" || fail "diff did not pass $value to chezmoi"
 done
 if has_argument apply; then fail 'diff ran apply'; fi
@@ -413,6 +413,20 @@ printf 'overwrite\n' | run_home apply > /dev/null 2>&1 || fail 'apply did not ac
 [[ -z "$(run_home status)" ]] || fail 'status is not empty after resolving the edit'
 [[ -L "$home/$keybindings" && ! -e "$home/$keybindings" ]] || fail 'apply replaced a linked VS Code profile'
 
+answer_after_prompt() {
+  local answer="$1" attempt
+  shift
+  for ((attempt=0; attempt<200; attempt++)); do
+    if [[ -s "$TEST_ROOT/race.out" ]] && grep -Fq 'all-overwrite' "$TEST_ROOT/race.out"; then
+      "$@" || return 1
+      echo "$answer"
+      return 0
+    fi
+    sleep 0.05
+  done
+  fail 'timed out waiting for the real chezmoi conflict prompt'
+}
+
 if ! command -v zsh >/dev/null 2>&1; then
   echo 'skip: doctor scenario (zsh is not installed)'
   echo 'All devsetup scenarios passed.'
@@ -470,19 +484,56 @@ echo 'scenario: install sets up the base group and checks runtimes from the dest
 install_home="$TEST_ROOT/install home"
 mkdir "$install_home"
 cp -R "$home/test-runtimes" "$install_home/"
+in_install_home() {
+  env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$install_home" \
+    XDG_STATE_HOME="$install_home/.local/state" "$devsetup" "$@"
+}
 : > "$DEVSETUP_TEST_ARGS"
-env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$install_home" \
-  XDG_STATE_HOME="$install_home/.local/state" "$devsetup" install < /dev/null > "$TEST_ROOT/install.out"
+in_install_home install < /dev/null > "$TEST_ROOT/install.out"
 has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the base package group'
 [[ -f "$install_home/.zshrc" && -f "$install_home/mise-installed" ]] || fail 'install missed home files or runtimes'
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'install did not complete doctor'
+
 printf '%s\n' 'preserve this edit' > "$install_home/.zshrc"
 rm "$install_home/mise-installed"
-if env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$install_home" \
-    XDG_STATE_HOME="$install_home/.local/state" "$devsetup" install < /dev/null > /dev/null 2>&1; then
+if in_install_home install < /dev/null > /dev/null 2>&1; then
   fail 'install continued past an unanswered home conflict'
 fi
 [[ ! -e "$install_home/mise-installed" && "$(cat "$install_home/.zshrc")" == 'preserve this edit' ]] || fail 'install ignored a conflict'
+
+echo 'scenario: quitting after an overwrite keeps its backup and stops the installation'
+echo 'original tmux' > "$install_home/.tmux.conf"
+rm "$install_home/$keybindings"
+if printf 'overwrite\nquit\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1; then
+  fail 'install reported success after quit'
+fi
+[[ ! -e "$install_home/mise-installed" && ! -e "$install_home/$keybindings" ]] || fail 'install continued after quit'
+grep -Fq 'Home apply stopped' "$TEST_ROOT/install.out" || fail 'install did not report the interruption'
+in_install_home restore > /dev/null
+[[ "$(cat "$install_home/.tmux.conf")" == 'original tmux' && "$(cat "$install_home/.zshrc")" == 'preserve this edit' ]] || fail 'quit lost a partial apply or changed the unanswered file'
+
+echo 'scenario: install accepts a skipped file and standalone doctor still reports its drift'
+cp "$REPO_ROOT/home/dot_zshrc" "$install_home/.zshrc"
+printf 'skip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 || fail 'skipping a healthy home file failed the install'
+[[ -f "$install_home/mise-installed" && "$(cat "$install_home/.tmux.conf")" == 'original tmux' ]] || fail 'install did not honor skip'
+grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/install.out" || fail 'install did not name the skipped path'
+if in_install_home doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'standalone doctor accepted the previous skip'; fi
+grep -Fq 'home files differ: .tmux.conf' "$TEST_ROOT/doctor.out" || fail 'doctor did not report the remaining drift'
+
+echo 'scenario: a skip does not hide another file edited while the prompt is open'
+: > "$TEST_ROOT/race.out"
+if answer_after_prompt skip cp "$install_home/.tmux.conf" "$install_home/.config/git/ignore" |
+    in_install_home install > "$TEST_ROOT/race.out" 2>&1; then
+  fail 'install ignored a new home file difference'
+fi
+grep -Fq 'home files differ: .config/git/ignore' "$TEST_ROOT/race.out" || fail 'install did not name the new difference'
+
+cp "$REPO_ROOT/home/dot_config/private_git/private_ignore" "$install_home/.config/git/ignore"
+rm "$install_home/.tmux.conf"
+printf 'skip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed on a skipped deletion'
+[[ ! -e "$install_home/.tmux.conf" ]] || fail 'install recreated a file whose deletion was kept'
+grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/install.out" || fail 'install hid a skipped deletion'
+
 # A Java launcher on PATH and an installed pnpm whose executable fails must
 # both be diagnosed. Node still runs from the target home's mise installation.
 mv "$home/test-runtimes/java" "$prefix/bin/java"

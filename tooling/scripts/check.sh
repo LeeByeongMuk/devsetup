@@ -14,7 +14,7 @@ required=(
   home/dot_config/ghostty/config.ghostty
   home/dot_config/mise/config.toml
   home/dot_config/private_git/private_ignore
-  tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
+  tooling/chezmoi.toml tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
   tooling/tests/devsetup_test.sh tooling/tests/shell_test.sh
   tooling/tests/mise_test.sh tooling/tests/sensitive_test.sh
 )
