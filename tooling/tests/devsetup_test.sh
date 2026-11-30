@@ -27,6 +27,16 @@ output="$("$devsetup")"
 grep -q '^Usage:' <<< "$output" || fail 'running without a command did not print the usage'
 if "$devsetup" frobnicate > /dev/null 2>&1; then fail 'an unknown command was accepted'; fi
 
+echo 'scenario: unsupported apply arguments are rejected before opening the home or state'
+argument_home="$TEST_ROOT/argument-home"
+mkdir "$argument_home"
+if env DEVSETUP_HOME="$argument_home" XDG_STATE_HOME="$TEST_ROOT/argument-state" CHEZMOI_BIN=/usr/bin/true \
+    "$devsetup" apply --dry-run > /dev/null 2> "$TEST_ROOT/error"; then
+  fail 'apply ignored --dry-run'
+fi
+grep -Fq './devsetup diff' "$TEST_ROOT/error" || fail 'apply did not explain how to preview'
+[[ -z "$(ls -A "$argument_home")" && ! -e "$TEST_ROOT/argument-state" ]] || fail 'invalid apply arguments caused writes'
+
 stub_brew="$TEST_ROOT/stub-brew"
 cat > "$stub_brew" <<'STUB'
 #!/bin/sh
@@ -48,6 +58,7 @@ if has_argument check; then fail 'packages install ran a check'; fi
 : > "$DEVSETUP_TEST_ARGS"
 if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages upgrade > /dev/null 2>&1; then fail 'an unknown package action was accepted'; fi
 if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check games > /dev/null 2>&1; then fail 'an unknown package group was accepted'; fi
+if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages install apps --dry-run > /dev/null 2>&1; then fail 'packages install ignored --dry-run'; fi
 [[ ! -s "$DEVSETUP_TEST_ARGS" ]] || fail 'a rejected package command reached brew'
 if env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" "$devsetup" packages check > /dev/null 2> "$TEST_ROOT/error"; then
   fail 'packages check passed without Homebrew'
@@ -291,6 +302,8 @@ mkdir -p "$legacy_dir/files"
 echo 'legacy zshrc' > "$legacy_dir/files/.zshrc"
 printf 'file\t644\t.zshrc\n' > "$legacy_dir/manifest.tsv"
 if run_home restore > /dev/null 2>&1; then fail 'restore selected an unscoped legacy backup automatically'; fi
+if run_home restore "$legacy_name" --dry-run > /dev/null 2>&1; then fail 'restore ignored --dry-run'; fi
+[[ ! -e "$home/.zshrc" ]] || fail 'restore with extra arguments wrote a home file'
 run_home restore "$legacy_name" > /dev/null
 [[ "$(cat "$home/.zshrc")" == 'legacy zshrc' ]] || fail 'explicit restore could not read the old backup format'
 test_state_home="$home/.local/state"
