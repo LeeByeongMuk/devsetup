@@ -145,8 +145,8 @@ real_chezmoi="$(command -v "$real_chezmoi")" || fail 'CHEZMOI_BIN is not executa
 run_home() {
   env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$home" XDG_STATE_HOME="${test_state_home:-$home/.local/state}" CHEZMOI_BIN="$real_chezmoi" "$devsetup" "$@"
 }
-managed=(.zprofile .zshrc .tmux.conf .config/ghostty/config.ghostty .config/mise/config.toml .config/git/ignore
-  "Library/Application Support/Code/User/keybindings.json")
+keybindings='Library/Application Support/Code/User/keybindings.json'
+managed=(.zprofile .zshrc .tmux.conf .config/ghostty/config.ghostty .config/mise/config.toml .config/git/ignore "$keybindings")
 
 echo "scenario: an empty home is filled once and then has nothing left to change ($("$real_chezmoi" --version | cut -d, -f1))"
 home="$TEST_ROOT/empty home"
@@ -159,6 +159,8 @@ for path in "${managed[@]}"; do
   [[ -f "$home/$path" && ! -L "$home/$path" ]] || fail "apply did not create $path as a file"
 done
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail '.zshrc differs from its source'
+cmp -s "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/keybindings.json" "$home/$keybindings" \
+  || fail 'a fresh home did not get the VS Code keybinding seed'
 # Only home/ is the source: nothing else from the checkout may land in a home.
 [[ "$(ls -A "$home" | LC_ALL=C sort | tr '\n' ' ')" == '.config .local .tmux.conf .zprofile .zshrc Library ' ]] \
   || fail "apply wrote entries beyond the managed home files: $(ls -A "$home" | tr '\n' ' ')"
@@ -211,6 +213,10 @@ fi
 echo 'scenario: existing files survive a skip, are backed up before an overwrite and come back on restore'
 home="$TEST_ROOT/existing home"
 mkdir -p "$home/.config/git" "$home/Library/Application Support"
+mkdir -p "$home/${keybindings%/*}"
+printf '%s\n' '// My VS Code shortcuts' '[{"key":"ctrl+k","command":"editor.action.commentLine"},]' > "$TEST_ROOT/custom-keybindings"
+cp "$TEST_ROOT/custom-keybindings" "$home/$keybindings"
+chmod 600 "$home/$keybindings"
 chmod 700 "$home/.config" "$home/.config/git" "$home/Library" "$home/Library/Application Support"
 printf '%s\n' 'export EXISTING=kept' > "$home/.zshrc"
 chmod 600 "$home/.zshrc"
@@ -233,6 +239,8 @@ cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'skip changed the existi
 rm "$home/.tmux.conf"
 printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail "apply with overwrite failed: $(tail -n 2 "$TEST_ROOT/apply.out")"
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail 'overwrite did not install the managed .zshrc'
+cmp -s "$TEST_ROOT/custom-keybindings" "$home/$keybindings" || fail 'apply replaced existing VS Code shortcuts'
+[[ "$(mode_of "$home/$keybindings")" == 600 ]] || fail 'apply changed the VS Code shortcuts mode'
 [[ ! -L "$home/.zprofile" ]] || fail 'overwrite left the linked .zprofile'
 [[ -z "$(run_home status)" ]] || fail 'status is not empty after overwriting'
 [[ "$(mode_of "$home/Library")" == 700 && "$(mode_of "$home/.config")" == 700 && "$(mode_of "$home/.config/git")" == 700 ]] || fail 'apply loosened a private directory'
@@ -377,12 +385,18 @@ unset test_state_home
 
 echo 'scenario: a file edited after apply is not replaced without an answer'
 home="$TEST_ROOT/empty home"
+cp "$TEST_ROOT/custom-keybindings" "$home/$keybindings"
+[[ -z "$(run_home status)" && -z "$(run_home diff)" ]] || fail 'locally edited VS Code shortcuts were treated as drift'
+# A profile manager may create its target later. Preserve even a dangling link.
+rm "$home/$keybindings"
+ln -s profile-shortcuts.json "$home/$keybindings"
 printf '%s\n' '# edited by hand' >> "$home/.tmux.conf"
 cp "$home/.tmux.conf" "$TEST_ROOT/tmux-edited"
 if run_home apply < /dev/null > /dev/null 2>&1; then fail 'apply replaced an edited file without asking'; fi
 cmp -s "$TEST_ROOT/tmux-edited" "$home/.tmux.conf" || fail 'an unanswered conflict changed the edited file'
 printf 'overwrite\n' | run_home apply > /dev/null 2>&1 || fail 'apply did not accept an overwrite answer'
 [[ -z "$(run_home status)" ]] || fail 'status is not empty after resolving the edit'
+[[ -L "$home/$keybindings" && ! -e "$home/$keybindings" ]] || fail 'apply replaced a linked VS Code profile'
 
 if ! command -v zsh >/dev/null 2>&1; then
   echo 'skip: doctor scenario (zsh is not installed)'
