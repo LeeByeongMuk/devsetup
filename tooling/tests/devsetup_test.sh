@@ -37,6 +37,22 @@ fi
 grep -Fq './devsetup diff' "$TEST_ROOT/error" || fail 'apply did not explain how to preview'
 [[ -z "$(ls -A "$argument_home")" && ! -e "$TEST_ROOT/argument-state" ]] || fail 'invalid apply arguments caused writes'
 
+echo 'scenario: a first-Mac snapshot reports the originals for manual recovery'
+for snapshot_state in "$argument_home/.local/state" "$TEST_ROOT/custom-state"; do
+  snapshot_name="before-apply.20000101-010203.${snapshot_state##*/}"
+  snapshot_dir="$snapshot_state/devsetup/backups/$snapshot_name"
+  mkdir -p "$snapshot_dir/files"
+  echo 'before apply' > "$snapshot_dir/files/.zshrc"
+  printf '%s\n' '.tmux.conf' > "$snapshot_dir/initially-absent.txt"
+  echo 'later edit' > "$argument_home/.zshrc"
+  if env DEVSETUP_HOME="$argument_home" XDG_STATE_HOME="$snapshot_state" \
+      "$devsetup" restore "$snapshot_name" > /dev/null 2> "$TEST_ROOT/error"; then
+    fail 'restore reported that it applied a snapshot without an overwrite manifest'
+  fi
+  grep -Fq "$snapshot_dir/files/" "$TEST_ROOT/error" || fail 'restore omitted the saved originals path'
+  [[ "$(cat "$argument_home/.zshrc")" == 'later edit' ]] || fail 'restore overwrote a later edit'
+done
+
 stub_brew="$TEST_ROOT/stub-brew"
 cat > "$stub_brew" <<'STUB'
 #!/bin/sh

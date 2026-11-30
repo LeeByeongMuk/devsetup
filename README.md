@@ -46,7 +46,9 @@ mise install                  # 전역 기본값인 Node LTS, pnpm, JDK LTS를 �
 ./devsetup restore            # 현재 홈에서 가장 최근에 덮어쓴 파일들을 복원한다
 ```
 
-특정 백업을 선택하려면 `./devsetup restore` 뒤에 백업 이름을 붙인다. `restore`는 백업에 담긴 파일의 내용과 권한, 심볼릭 링크의 대상을 되돌린다. `apply`가 새로 만든 파일은 그대로 둔다. 이전 버전이 이 홈의 기본 경로인 `~/.local/state/devsetup/backups/`에 보관한 백업도 이름을 지정해 복원할 수 있다.
+특정 백업을 선택하려면 `./devsetup restore` 뒤에 백업 이름을 붙인다. `restore`는 백업에 담긴 파일의 내용과 권한, 심볼릭 링크의 대상을 되돌린다. `apply`가 새로 만든 파일은 그대로 둔다. 이전 버전이 이 홈의 기본 경로인 `~/.local/state/devsetup/backups/`에 보관한 백업은 `manifest.tsv`가 있으면 이름을 지정해 복원할 수 있다.
+
+첫 번째 Mac의 `before-apply.*` 백업에는 적용 전 존재했던 파일이 모두 들어 있어, 적용을 건너뛴 파일도 포함된다. 이 형식은 파일별로 수동 복원한다. `./devsetup restore <백업 이름>`이 출력하는 `files/` 경로에서 원본을 찾는다. 당시 다른 `XDG_STATE_HOME`을 사용했다면 그 경로의 `devsetup/backups/` 아래에서 찾는다. 예를 들어 `.zshrc`를 복원할 때는 백업의 `files/.zshrc`와 현재 `~/.zshrc`를 비교하고 필요한 변경만 옮긴다. `initially-absent.txt`는 백업 당시 없었던 파일 목록이다.
 
 전원 차단 등으로 백업 기록이 중단되면 `./devsetup backups`가 남아 있는 원본의 `.pending.*/files/` 경로를 표시한다. 여기에는 적용을 건너뛴 파일도 있을 수 있다. 현재 홈과 대조해 필요한 파일만 복구한 뒤 해당 `.pending.*` 디렉터리를 백업 목록 밖으로 옮긴다.
 

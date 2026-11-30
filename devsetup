@@ -320,6 +320,7 @@ cmd_restore() {
   setup_paths
   lock_home
   local name="${1:-}" backup_dir kind mode path target tempdir
+  local snapshot
   if [[ -z "$name" ]]; then
     if report_interrupted_backups; then
       fail "review the interrupted backup first; give a completed backup name to restore it explicitly"
@@ -332,6 +333,14 @@ cmd_restore() {
     backup_dir="$backups_root/$name"
     if [[ ! -d "$backup_dir" ]]; then
       backup_dir="$legacy_backups/$name"
+    fi
+    # The first Mac saved every existing file, including ones apply skipped.
+    if [[ "$name" == before-apply.* && ! -f "$backup_dir/manifest.tsv" ]]; then
+      for snapshot in "${XDG_STATE_HOME:-$destination/.local/state}/devsetup/backups/$name" "$legacy_backups/$name"; do
+        if [[ -f "$snapshot/initially-absent.txt" && -d "$snapshot/files" ]]; then
+          fail "first-Mac snapshot: compare originals in $snapshot/files/ and recover individual files manually (see README)"
+        fi
+      done
     fi
   fi
   [[ -f "$backup_dir/manifest.tsv" ]] || fail "backup not found: $name"
