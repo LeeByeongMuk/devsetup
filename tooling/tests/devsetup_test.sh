@@ -502,7 +502,7 @@ printf '#!/bin/sh\nexit 0\n' > "$prefix/bin/tmux"
 cat > "$prefix/bin/mise" <<'STUB'
 #!/bin/sh
 tools="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes"
-config="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}/config.toml"
+config="${MISE_GLOBAL_CONFIG_FILE:-${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}/config.toml}"
 case "${0##*/}" in node|pnpm|java) exec "$tools/${0##*/}" "$@" ;; esac
 case "$1" in
   activate) echo 'path=("${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes" $path)' ;;
@@ -553,13 +553,24 @@ has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the b
 [[ -f "$install_home/.zshrc" && -f "$install_home/mise-installed" ]] || fail 'install missed home files or runtimes'
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'install did not complete doctor'
 
+echo 'scenario: an alternate home with XDG settings gets its first active mise config'
+custom_home="$TEST_ROOT/fresh custom home"
+mkdir "$custom_home"
+cp -R "$home/test-runtimes" "$custom_home/"
+printf '%s\n' 'export XDG_CONFIG_HOME="$HOME/user config"' > "$custom_home/.zshenv"
+env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$custom_home" XDG_STATE_HOME="$custom_home/state" \
+  "$devsetup" install </dev/null > "$TEST_ROOT/install.out" || fail 'install failed in a fresh custom home'
+cmp "$REPO_ROOT/home/dot_config/mise/config.toml" "$custom_home/user config/mise/config.toml" || fail 'missing XDG config seed'
+[[ ! -e "$custom_home/.config/mise/config.toml" ]] || fail 'apply created a competing home project config'
+
 echo 'scenario: install and both shell diagnostics honor the current home runtime directories'
 mkdir "$install_home/custom data" "$install_home/custom config"
 mv "$install_home/test-runtimes" "$install_home/custom data/"
-cp "$install_home/.config/mise/config.toml" "$install_home/custom config/"
 HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/custom config" MISE_NODE_VERSION=caller-version \
   in_install_home install < /dev/null > "$TEST_ROOT/install.out" || fail 'install or doctor ignored custom mise directories'
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'doctor did not complete with custom directories'
+cmp "$install_home/.config/mise/config.toml" "$install_home/custom config/config.toml" || fail 'missing custom config was not seeded'
+echo '# keep this edit' >> "$install_home/custom config/config.toml"
 if HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/no-config" \
     in_install_home doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor ignored an empty active config directory'; fi
 grep -Fq 'could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed a missing active config'
@@ -568,6 +579,17 @@ export XDG_DATA_HOME="$HOME/custom data" MISE_CONFIG_DIR="$HOME/custom config"
 EOF
 MISE_DATA_DIR="$TEST_ROOT/caller-only-data" in_install_home install < /dev/null > "$TEST_ROOT/install.out" ||
   fail 'install or doctor ignored the alternate home’s own shell settings'
+grep -Fxq '# keep this edit' "$install_home/custom config/config.toml" || fail 'install replaced custom config'
+cat >> "$install_home/.zshenv" <<'EOF'
+export MISE_GLOBAL_CONFIG_FILE="$HOME/explicit config/global.toml"
+EOF
+in_install_home install < /dev/null > "$TEST_ROOT/install.out" || fail 'install did not seed the explicit global config'
+cmp "$install_home/.config/mise/config.toml" "$install_home/explicit config/global.toml" || fail 'wrong explicit config'
+rm "$install_home/explicit config/global.toml"
+ln -s missing "$install_home/explicit config/global.toml"
+if in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install succeeded with a dangling config link'; fi
+[[ "$(readlink "$install_home/explicit config/global.toml")" == missing && ! -e "$install_home/explicit config/missing" ]] ||
+  fail 'install modified a dangling global config link'
 rm "$install_home/.zshenv"
 mv "$install_home/custom data/test-runtimes" "$install_home/"
 

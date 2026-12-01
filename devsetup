@@ -118,6 +118,11 @@ setup_paths() {
 setup_chezmoi() {
   setup_paths
   chezmoi="$(find_tool chezmoi "${CHEZMOI_BIN:-}")" || fail "chezmoi is not installed; run ./devsetup packages install"
+  # A config at the default location can shadow an alternate global config as
+  # a project file. Only manage the default directory when mise uses it.
+  mise_layout="$(run_in_target_home /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout)"
+  mise_layout="${mise_layout##*$'\n'}"
+  [[ "$mise_layout" == default || "$mise_layout" == custom ]] || fail 'could not resolve the mise configuration for the target home'
   ( umask 077; mkdir -p "$state_root/chezmoi" )
   chezmoi_args=(
     --source "$REPO_ROOT" --destination "$destination" --config "$REPO_ROOT/tooling/chezmoi.toml"
@@ -126,7 +131,7 @@ setup_chezmoi() {
   )
 }
 
-chezmoi_cli() { HOME="$destination" "$chezmoi" "${chezmoi_args[@]}" "$@"; }
+chezmoi_cli() { DEVSETUP_MISE_LAYOUT="$mise_layout" HOME="$destination" "$chezmoi" "${chezmoi_args[@]}" "$@"; }
 
 # An existing parent directory belongs to the user. Omitting it from the target
 # list preserves its mode. Missing directories still get the source's mode.
@@ -591,7 +596,7 @@ cmd_install() {
   # startup file changes directory. Leave network/proxy settings available.
   # Stay non-interactive: ~/.zshrc may hand a terminal to another program.
   run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 \
-    zsh -lc 'cd -- "$HOME" && exec "$1" install' zsh "$mise"
+    zsh -l "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise" "$REPO_ROOT/home/dot_config/mise/config.toml"
   cmd_doctor "$kept_paths"
 }
 

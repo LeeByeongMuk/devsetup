@@ -14,7 +14,7 @@ required=(
   home/dot_config/ghostty/config.ghostty
   home/dot_config/mise/config.toml
   home/dot_config/private_git/private_ignore
-  tooling/chezmoi.toml tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
+  tooling/chezmoi.toml tooling/scripts/install-runtimes.zsh tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
   tooling/tests/devsetup_test.sh tooling/tests/shell_test.sh
   tooling/tests/mise_test.sh tooling/tests/sensitive_test.sh
 )
@@ -35,7 +35,7 @@ for script in "$REPO_ROOT/devsetup" "$REPO_ROOT"/tooling/scripts/*.sh "$REPO_ROO
   bash -n "$script" || { bad "shell syntax failed: ${script#"$REPO_ROOT/"}"; syntax=1; }
 done
 if command -v zsh >/dev/null 2>&1; then
-  for script in "$REPO_ROOT/home/dot_zprofile" "$REPO_ROOT/home/dot_zshrc"; do
+  for script in "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$REPO_ROOT/home/dot_zprofile" "$REPO_ROOT/home/dot_zshrc"; do
     zsh -n "$script" || { bad "zsh syntax failed: ${script#"$REPO_ROOT/"}"; syntax=1; }
   done
 fi
