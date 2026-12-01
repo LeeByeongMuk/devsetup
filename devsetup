@@ -587,10 +587,11 @@ cmd_install() {
   cmd_apply kept_paths
   exec 9>&-  # Release the home lock before downloading runtimes.
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
-  # Read the target's shell settings and select its home config even when a
+  # Read the target's login settings and select its home config even when a
   # startup file changes directory. Leave network/proxy settings available.
+  # Stay non-interactive: ~/.zshrc may hand a terminal to another program.
   run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 \
-    zsh -lic 'cd -- "$HOME" && exec "$1" install' zsh "$mise"
+    zsh -lc 'cd -- "$HOME" && exec "$1" install' zsh "$mise"
   cmd_doctor "$kept_paths"
 }
 

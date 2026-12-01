@@ -570,6 +570,14 @@ MISE_DATA_DIR="$TEST_ROOT/caller-only-data" in_install_home install < /dev/null 
 rm "$install_home/.zshenv"
 mv "$install_home/custom data/test-runtimes" "$install_home/"
 
+echo 'scenario: an interactive startup file cannot take over the runtime installation'
+# Doctor starts its shells with MISE_OFFLINE set; only the runtime step would run this.
+printf '%s\n' '[[ -n "${MISE_OFFLINE-}" ]] || exec /usr/bin/true' > "$install_home/.zshrc.local"
+rm "$install_home/mise-installed"
+in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with an interactive startup file'
+[[ -f "$install_home/mise-installed" ]] || fail 'an interactive startup file replaced the runtime installation'
+rm "$install_home/.zshrc.local"
+
 printf '%s\n' 'preserve this edit' > "$install_home/.zshrc"
 rm "$install_home/mise-installed"
 if in_install_home install < /dev/null > /dev/null 2>&1; then
