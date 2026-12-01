@@ -1,4 +1,0 @@
-# Both skip and quit exit successfully. Only a completed apply runs this hook.
-[hooks.apply.post]
-command = "/bin/sh"
-args = ["-c", ': > "$DEVSETUP_APPLY_DONE"']

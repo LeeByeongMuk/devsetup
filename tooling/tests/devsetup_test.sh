@@ -124,7 +124,7 @@ state_path="$(awk '$0 == "--persistent-state" { getline; print; exit }' "$DEVSET
 [[ "$state_path" == "$TEST_ROOT/stub-state/devsetup/"*/state.boltdb ]] || fail 'chezmoi state is outside the chosen state directory'
 chezmoi_state_dir="${state_path%/*}"
 for value in --source "$REPO_ROOT" --destination "$TEST_ROOT/stub-home" \
-  "$REPO_ROOT/tooling/chezmoi.toml" "$chezmoi_state_dir/cache" --less-interactive --no-tty diff; do
+  /dev/null --config-format toml "$chezmoi_state_dir/cache" --less-interactive --no-tty diff; do
   has_argument "$value" || fail "diff did not pass $value to chezmoi"
 done
 if has_argument apply; then fail 'diff ran apply'; fi
@@ -335,6 +335,30 @@ run_home restore > /dev/null
 [[ "$(cat "$home/.tmux.conf")" == 'edit after skip' ]] || fail 'partial apply lost the original file'
 [[ "$(cat "$home/.zshrc")" == 'untouched after partial apply' ]] || fail 'restore changed the unanswered file'
 
+echo 'scenario: an apply error after writing still preserves the original'
+home="$TEST_ROOT/write-error"
+mkdir "$home"
+echo 'original profile' > "$home/.zprofile"
+cat > "$TEST_ROOT/fail-after-write" <<'STUB'
+#!/bin/sh
+"$DEVSETUP_TEST_CHEZMOI" "$@" || exit
+for arg do
+  [ "$arg" != apply ] || applying=1
+  last=$arg
+done
+if [ "${applying:-}" = 1 ] && [ "${last##*/}" = .zprofile ]; then
+  echo 'simulated error after writing' >&2
+  exit 1
+fi
+STUB
+chmod +x "$TEST_ROOT/fail-after-write"
+if printf 'overwrite\n' | env DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" \
+    CHEZMOI_BIN="$TEST_ROOT/fail-after-write" DEVSETUP_TEST_CHEZMOI="$real_chezmoi" \
+    "$devsetup" apply > "$TEST_ROOT/apply.out" 2>&1; then fail 'apply ignored the failure after a write'; fi
+cmp -s "$REPO_ROOT/home/dot_zprofile" "$home/.zprofile" || fail 'fixture failed to write the profile'
+run_home restore > /dev/null
+[[ "$(cat "$home/.zprofile")" == 'original profile' ]] || fail 'restore lost the original after a write error'
+
 echo 'scenario: apply preserves a directory occupying a managed file path'
 home="$TEST_ROOT/leaf-directory"
 mkdir -p "$home/.zshrc/nested"
@@ -430,7 +454,7 @@ answer_after_prompt() {
     fi
     sleep 0.05
   done
-  fail 'timed out waiting for the real chezmoi conflict prompt'
+  fail 'timed out waiting for the conflict prompt'
 }
 chmod 600 "$TEST_ROOT/custom-keybindings"
 answer_after_prompt all-overwrite cp -p "$TEST_ROOT/custom-keybindings" "$home/$keybindings" |
@@ -460,8 +484,10 @@ cat > "$TEST_ROOT/vanishing-chezmoi" <<'STUB'
 #!/bin/sh
 "$DEVSETUP_TEST_CHEZMOI" "$@" || exit
 for arg do
-  [ "$arg" != apply ] || rm -r "$DEVSETUP_TEST_VANISH"
+  [ "$arg" != apply ] || applying=1
+  last=$arg
 done
+if [ "${applying:-}" = 1 ] && [ "${last##*/}" = .zshrc ]; then rm -r "$DEVSETUP_TEST_VANISH"; fi
 exit 0
 STUB
 chmod +x "$TEST_ROOT/vanishing-chezmoi"
@@ -626,6 +652,19 @@ printf 'skip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 || fai
 grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/install.out" || fail 'install did not name the skipped path'
 if in_install_home doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'standalone doctor accepted the previous skip'; fi
 grep -Fq 'home files differ: .tmux.conf' "$TEST_ROOT/doctor.out" || fail 'doctor did not report the remaining drift'
+
+echo 'scenario: a concurrent save to the skipped file is kept by install and restore'
+printf '%s\n' 'concurrent tmux edit' > "$TEST_ROOT/new-tmux"
+echo 'old zshrc' > "$install_home/.zshrc"
+: > "$TEST_ROOT/race.out"
+{ answer_after_prompt diff cp "$TEST_ROOT/new-tmux" "$install_home/.tmux.conf" && printf 'skip\noverwrite\n'; } |
+  in_install_home install > "$TEST_ROOT/race.out" 2>&1 || fail 'concurrent edit of a skipped file failed install'
+grep -Fq 'diff --git a/.tmux.conf b/.tmux.conf' "$TEST_ROOT/race.out" || fail 'conflict preview omitted the file'
+grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/race.out" || fail 'install lost the skip decision'
+in_install_home restore > /dev/null
+cmp -s "$TEST_ROOT/new-tmux" "$install_home/.tmux.conf" || fail 'restore replaced an edit to the skipped file'
+[[ "$(cat "$install_home/.zshrc")" == 'old zshrc' ]] || fail 'restore missed the accepted write'
+cp "$REPO_ROOT/home/dot_zshrc" "$install_home/.zshrc"
 
 echo 'scenario: a skip does not hide another file edited while the prompt is open'
 : > "$TEST_ROOT/race.out"

@@ -125,7 +125,7 @@ setup_chezmoi() {
   [[ "$mise_layout" == default || "$mise_layout" == custom ]] || fail 'could not resolve the mise configuration for the target home'
   ( umask 077; mkdir -p "$state_root/chezmoi" )
   chezmoi_args=(
-    --source "$REPO_ROOT" --destination "$destination" --config "$REPO_ROOT/tooling/chezmoi.toml"
+    --source "$REPO_ROOT" --destination "$destination" --config /dev/null --config-format toml
     --persistent-state "$state_root/chezmoi/state.boltdb" --cache "$state_root/chezmoi/cache"
     --working-tree "$REPO_ROOT" --mode file --no-pager --no-tty --use-builtin-diff --less-interactive
   )
@@ -162,22 +162,81 @@ run_chezmoi() {
     targets+=("$target")
   done <<< "$entries"
   [[ ${#targets[@]} -gt 0 ]] || return 0
-  chezmoi_cli "$@" --recursive=false -- "${targets[@]}"
+  if [[ "$1" == apply ]]; then
+    apply_targets "${targets[@]}"
+  else
+    chezmoi_cli "$@" --recursive=false -- "${targets[@]}"
+  fi
+}
+
+# chezmoi returns 1 without a diagnostic for --error-on-conflict. Ask here so
+# an editor changing a skipped file cannot make restore claim it as an overwrite.
+apply_targets() {
+  local target path parent error code answer bulk=''
+  for target do
+    [[ "$interrupted" -eq 0 ]] || return "$interrupted"
+    path="${target#"$destination"/}"
+    # An explicit child target must not re-create a parent the user skipped.
+    parent="${path%/*}"
+    if [[ "$parent" != "$path" ]] && grep -Fxq -- "$parent" <<< "$preserved_paths"; then
+      preserved_paths+="$path"$'\n'
+      continue
+    fi
+    ( check_parents "$destination" "$path" ) || return 1
+    if [[ ! -d "${target%/*}" ]]; then
+      echo "error: expected a parent directory for $target" >&2
+      return 1
+    fi
+    code=0
+    error="$(chezmoi_cli apply --recursive=false --error-on-conflict -- "$target" 2>&1)" || code=$?
+    if [[ "$code" -eq 0 ]]; then
+      written_paths+="$path"$'\n'
+      continue
+    fi
+    if [[ "$code" -ne 1 || -n "$error" ]]; then
+      # A filesystem error can follow a successful write.
+      written_paths+="$path"$'\n'
+      printf '%s\n' "$error" >&2
+      return "$code"
+    fi
+    while :; do
+      answer="$bulk"
+      if [[ -z "$answer" ]]; then
+        printf '%s differs (diff/overwrite/all-overwrite/skip/Skip-conflicts/quit)? ' "$path" >&2
+        IFS= read -r answer || { echo 'Home apply stopped at the conflict prompt.' >&2; return 1; }
+      fi
+      case "$answer" in
+        d|diff) chezmoi_cli diff --recursive=false -- "$target" || return 1 ;;
+        q|quit) echo 'Home apply stopped at the conflict prompt.' >&2; return 1 ;;
+        s|skip|S|Skip-conflicts)
+          if [[ "$answer" == S || "$answer" == Skip-conflicts ]]; then bulk=skip; fi
+          preserved_paths+="$path"$'\n'
+          break ;;
+        o|overwrite|a|all-overwrite)
+          if [[ "$answer" == a || "$answer" == all-overwrite ]]; then bulk=overwrite; fi
+          ( check_parents "$destination" "$path" ) || return 1
+          if [[ -e "$target" && ! -f "$target" && ! -L "$target" ]]; then
+            echo "error: move the directory or special file at $target before applying" >&2
+            return 1
+          fi
+          written_paths+="$path"$'\n'
+          chezmoi_cli apply --recursive=false --force -- "$target" || return 1
+          break ;;
+      esac
+    done
+  done
 }
 
 # Work inside the verified physical directory. link(2) publishes the complete
 # file only if no editor has already created that name during an apply prompt.
-# $1 is the status from before the apply.
 seed_vscode_keybindings() {
-  local relative_parent="${VSCODE_KEYBINDINGS%/*}" name="${VSCODE_KEYBINDINGS##*/}" parent line temp
+  local relative_parent="${VSCODE_KEYBINDINGS%/*}" name="${VSCODE_KEYBINDINGS##*/}" parent temp
   parent="${destination%/}/$relative_parent"
   if [[ ! -e "$parent" && ! -L "$parent" ]]; then
-    # Apply asks before re-creating a directory deleted since the last apply.
-    # Skipping that prompt, for the parent or a directory above it, leaves
-    # nowhere to seed. Any other missing parent is an error.
-    while IFS= read -r line; do
-      if [[ "${line:0:2}" == DA && "$relative_parent/" == "${line:3}"/* ]]; then return 0; fi
-    done <<< "$1"
+    if grep -Fxq -- "$relative_parent" <<< "$preserved_paths"; then
+      preserved_paths+="$VSCODE_KEYBINDINGS"$'\n'
+      return 0
+    fi
     echo "error: the VS Code settings directory went missing during apply: $parent" >&2
     return 1
   fi
@@ -250,8 +309,7 @@ finish_backup() {
   while IFS=$'\t' read -r kind mode path; do
     target="$destination/$path"
     saved="$staging/files/$path"
-    if matches_backup "$kind" "$mode" "$saved" "$target"; then
-      preserved_paths+="$path"$'\n'
+    if ! grep -Fxq -- "$path" <<< "$written_paths" || matches_backup "$kind" "$mode" "$saved" "$target"; then
       rm -f "$saved"
     else
       printf '%s\t%s\t%s\n' "$kind" "$mode" "$path" >> "$staging/manifest.tsv"
@@ -265,7 +323,11 @@ finish_backup() {
   while IFS= read -r line; do
     [[ "${line:1:1}" == A ]] || continue
     path="${line:3}"
-    [[ "$path" != "$VSCODE_KEYBINDINGS" || "${seed_created:-}" == yes ]] || continue
+    if [[ "$path" == "$VSCODE_KEYBINDINGS" ]]; then
+      [[ "$seed_created" == yes ]] || continue
+    else
+      grep -Fxq -- "$path" <<< "$written_paths" || continue
+    fi
     [[ -e "$destination/$path" || -L "$destination/$path" ]] || continue
     printf 'new\t-\t%s\n' "$path" >> "$staging/manifest.tsv"
   done <<< "$status_output"
@@ -284,8 +346,7 @@ cmd_apply() {
   setup_chezmoi
   lock_home
   local status_output staging='' result=0 interrupted=0 seed_created=''
-  local preserved_paths='' line path
-  local done_marker="$state_root/chezmoi/apply.done"
+  local preserved_paths='' written_paths=''
   status_output="$(run_chezmoi status)"
   if [[ -z "$status_output" ]]; then
     echo "Home files already match this repository."
@@ -300,29 +361,14 @@ cmd_apply() {
   trap 'interrupted=130' INT
   trap 'interrupted=143' TERM
   trap 'interrupted=129' HUP
-  rm -f "$done_marker"
-  DEVSETUP_APPLY_DONE="$done_marker" run_chezmoi apply || result=$?
+  run_chezmoi apply || result=$?
   if [[ "$result" -eq 0 && "$interrupted" -eq 0 ]]; then
-    if [[ -e "$done_marker" ]]; then
-      seed_vscode_keybindings "$status_output" || result=$?
-    else
-      echo 'Home apply stopped at the conflict prompt.' >&2
-      result=1
-    fi
+    seed_vscode_keybindings || result=$?
   fi
-  rm -f "$done_marker"
   finish_backup "$status_output"
   trap - INT TERM HUP
   [[ "$interrupted" -eq 0 ]] || return "$interrupted"
   if [[ "$result" -eq 0 && -n "${1:-}" ]]; then
-    # Skipping a previously deleted file leaves it absent, with no staged copy.
-    while IFS= read -r line; do
-      [[ "${line:1:1}" == A ]] || continue
-      path="${line:3}"
-      if [[ ! -e "$destination/$path" && ! -L "$destination/$path" ]]; then
-        preserved_paths+="$path"$'\n'
-      fi
-    done <<< "$status_output"
     printf -v "$1" '%s' "$preserved_paths"
   fi
   return "$result"
