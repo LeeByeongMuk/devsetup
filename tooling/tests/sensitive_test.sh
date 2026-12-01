@@ -24,7 +24,7 @@ echo 'scenario: ordinary text, placeholders and the home/ source directory pass'
   printf '%s\n' 'Read "$REPO_ROOT/home/dot_zshrc" and ./home/dot_zprofile.'
   printf '%s\n' 'See https://example.com/tree/main/home/dot_zshrc for the layout.'
   printf '%s\n' "Clone with git${at}github.com${colon}owner/repo.git or https://github.com/$(id -un)/repo."
-  printf '%s\n' 'Tools: node@lts, pnpm@10.32.1, npm:prettier@3.2.1, task-runner-configuration-guide.'
+  printf '%s\n' 'Tools: node@lts, pnpm@10.32.1, npm:prettier@3.2.1, task-workflow-configuration-guide.'
 } > "$root/docs/clean.md"
 "$scan" "$root" > /dev/null || fail 'a clean tree was rejected'
 
