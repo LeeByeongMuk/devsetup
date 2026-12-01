@@ -10,7 +10,8 @@ devsetup="$REPO_ROOT/devsetup"
 bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
-unset CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE DEVSETUP_HOME DEVSETUP_BREW_INSTALLER XDG_STATE_HOME
+unset CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE DEVSETUP_HOME DEVSETUP_BREW_INSTALLER
+for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
 # The system PATH alone, as on a new Mac. It also selects the bash macOS ships.
 clean_path='/usr/bin:/bin:/usr/sbin:/sbin'
 nowhere="$TEST_ROOT/no-homebrew"
