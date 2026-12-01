@@ -54,4 +54,4 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파�
 
 `make check`로 셸 문법, 패키지 목록 형식, 현재 파일의 민감 정보 패턴과 회귀 테스트를 확인하세요. 로컬에서 도구가 빠져 건너뛴 테스트는 출력에 표시됩니다. GitHub Actions는 PR과 `main` 푸시에서 macOS로 같은 검사를 실행합니다. 계정·인증 정보, 이메일·Git 신원 설정, 내부 주소·프로젝트명과 개인 경로는 기기에 보관하세요. [CI 설정](.github/workflows/check.yml)
 
-[MIT 라이선스](LICENSE)
+[남은 작업](docs/TODO.md) · [MIT 라이선스](LICENSE)
