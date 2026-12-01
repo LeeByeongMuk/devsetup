@@ -9,7 +9,7 @@ ok() { echo "ok: $*"; }
 bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
 required=(
-  README.md PLAN.md Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps devsetup
+  README.md docs/manual-setup.md Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps devsetup
   home/.chezmoiignore home/dot_zprofile home/dot_zshrc home/dot_tmux.conf
   home/dot_config/ghostty/config.ghostty
   home/dot_config/mise/config.toml

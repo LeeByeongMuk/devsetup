@@ -1,51 +1,57 @@
 # devsetup
 
-Apple Silicon Mac에 개발 도구를 설치하고 평소 쓰는 zsh, tmux, Ghostty와 VS Code 단축키를 복원합니다. 저장소를 받은 뒤 `./devsetup install`을 실행하면 기본 개발 환경이 준비됩니다.
+Apple Silicon Mac에 기본 개발 도구를 설치하고 zsh, tmux, Ghostty, Git, mise와 VS Code 단축키 설정을 적용합니다. 기본 런타임은 Node LTS, pnpm, JDK LTS입니다.
 
 ## 빠른 시작
 
-처음 쓰는 Mac에서는 Homebrew를 설치하고 설치기가 안내하는 `brew shellenv`를 현재 터미널에 적용하세요. 이 저장소는 비공개이므로 복제하려면 GitHub 인증이 필요합니다. [Homebrew 설치 안내](https://docs.brew.sh/Installation)
+Git으로 저장소를 복제하세요. macOS가 Command Line Tools 설치를 요청하면 설치를 마친 뒤 다시 실행하세요.
 
 ```sh
-brew install gh
-gh auth login
-gh repo clone LeeByeongMuk/devsetup
+git clone https://github.com/LeeByeongMuk/devsetup.git
 cd devsetup
 ```
 
-Git 인증이 준비돼 있으면 `git clone https://github.com/LeeByeongMuk/devsetup.git`으로도 받을 수 있습니다. 저장소 루트에서 실행하세요.
+먼저 홈 디렉터리에서 바뀔 파일을 확인하세요. 아래 명령은 Homebrew와 기본 CLI를 설치한 뒤 chezmoi로 차이를 보여줍니다. 홈 설정을 적용하는 단계는 다음 `install`입니다. [기본 CLI 목록](Brewfile)
+
+```sh
+./devsetup bootstrap
+./devsetup packages install
+./devsetup diff
+```
+
+차이를 확인한 뒤 설치하세요.
 
 ```sh
 ./devsetup install
 ```
 
-Homebrew 준비 → 기본 CLI 6개 설치 → 홈 설정 적용 → mise 런타임(Node LTS, pnpm, JDK LTS) 설치 → `doctor` 순으로 진행합니다. 중간에 실패하면 원인을 해결하고 같은 명령을 다시 실행하세요. 설치가 끝나면 새 터미널을 열거나 `exec /bin/zsh -l`로 현재 셸에 설정을 반영하세요.
+`install`은 기본 패키지를 확인하고 홈 설정을 적용한 뒤 mise 런타임을 설치합니다. 마지막에 `doctor`가 로그인 셸과 비로그인 대화형 셸에서 도구의 경로와 실행 여부를 확인합니다. 설치 후 새 터미널을 열거나 `exec /bin/zsh -l`을 실행하세요. 나중에 같은 진단을 실행하려면 `./devsetup doctor`를 사용하세요.
 
-적용 전 차이를 보려면 `./devsetup packages install` 후 `./devsetup diff`를 실행하세요. 설치 중 충돌하면 `skip`은 해당 파일을 보존하고 다음 단계로 진행합니다. `quit`은 설치를 중단합니다. 그 전에 덮어쓴 파일은 `./devsetup restore`로 복원할 수 있습니다.
+기존 홈 파일과 충돌하면 `skip`으로 해당 파일을 보존하고 계속할 수 있습니다. `quit`은 설치를 중단하며, 이미 덮어쓴 파일은 백업으로 되돌릴 수 있습니다. 설치 중 건너뛴 파일은 `kept`로 표시하고 이후 별도로 실행한 `doctor`에서는 차이로 보고합니다. [복원 방법](#홈-설정-되돌리기)
 
-VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 추가한 파일을 만듭니다. 기존 파일에는 원하는 항목만 직접 복사하세요. [단축키 원본](home/private_Library/private_Application%20Support/private_Code/User/keybindings.json)
+VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파일을 만듭니다. 기존 파일을 쓰고 있다면 원하는 항목만 직접 복사하세요. [단축키 원본](home/private_Library/private_Application%20Support/private_Code/User/keybindings.json)
 
 ## 선택 앱과 기기별 설정
 
-- 앱·글꼴·VS Code 확장 전체는 `./devsetup packages install apps`로, Ghostty 하나만 필요하면 `brew install --cask ghostty`로 설치합니다. 누락 목록만 보려면 `./devsetup packages check` 또는 `./devsetup packages check apps`를 실행하세요. 두 묶음 모두 `--no-upgrade`로 설치하며 새 패키지에 필요한 의존성은 갱신될 수 있습니다. [기본 CLI 목록](Brewfile) · [선택 앱 목록](Brewfile.apps)
-- 기기별 경로와 함수는 `~/.zprofile.local` 또는 `~/.zshrc.local`에, 기기별 런타임 버전은 `~/.config/mise/config.local.toml`에 둡니다. mise 설정·데이터 경로를 바꿀 때는 `~/.zshenv`에서 지정하고 `mise config ls`로 읽는 설정을 확인하세요. 공통 설정은 [home/](home/)을 수정한 뒤 `apply`로 반영합니다.
-- 프로젝트가 `.nvmrc`, `.node-version`, `package.json`의 `packageManager` 또는 `mise.toml`로 버전을 지정하면 해당 디렉터리에서 `mise install`을 실행하세요. [전역 기본값](home/dot_config/mise/config.toml) · [프로젝트별 예외와 수동 복원](PLAN.md)
-- 에이전트 설정은 Codex CLI와 Claude Code를 설치한 뒤 `dotagents`의 `managed` 방식으로 연결합니다. [Claude Code 설치](https://code.claude.com/docs/en/setup) · [dotagents 설치](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md#managed-설치)
+- 앱·글꼴·VS Code 확장 전체는 `./devsetup packages install apps`로, Ghostty 하나만 필요하면 `brew install --cask ghostty`로 설치합니다. 누락 목록은 `./devsetup packages check` 또는 `./devsetup packages check apps`로 확인하세요. 두 묶음 모두 `--no-upgrade`로 설치하며 새 패키지에 필요한 의존성은 갱신될 수 있습니다. [선택 앱 목록](Brewfile.apps)
+- 기기별 경로와 함수는 `~/.zprofile.local` 또는 `~/.zshrc.local`에, 기기별 런타임 버전은 mise 설정 디렉터리의 `config.local.toml`에 둡니다. mise 설정·데이터 경로를 바꿀 때는 `~/.zshenv`에서 지정하세요. `install`은 사용자 지정 경로에 전역 설정이 없으면 적용한 기본값으로 한 번 생성합니다. 이후 `mise config ls`로 활성 파일을 확인하고 그 경로에서 수정하세요. 공통 설정을 수정했다면 `./devsetup diff`로 확인한 뒤 `./devsetup apply`로 반영하세요. [공통 홈 설정](home/)
+- 프로젝트가 `.nvmrc`, `.node-version`, `package.json`의 `packageManager` 또는 `mise.toml`로 버전을 지정하면 해당 디렉터리에서 `mise install`을 실행하세요. [전역 기본값](home/dot_config/mise/config.toml) · [프로젝트별 도구와 수동 설정](docs/manual-setup.md)
+- 에이전트 설정은 Codex CLI와 Claude Code를 설치한 뒤 dotagents의 `managed` 방식으로 연결합니다. [Claude Code 설치](https://code.claude.com/docs/en/setup) · [dotagents 설치](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md#managed-설치)
 
 ## 홈 설정 되돌리기
 
-`./devsetup backups`로 현재 홈의 백업을 확인하세요. `./devsetup restore`는 가장 최근에 덮어쓴 파일을, `./devsetup restore <백업 이름>`은 선택한 백업의 파일을 복원합니다. 내용·권한·심볼릭 링크가 복원되며 새로 추가한 파일은 남습니다. 복원 시 교체되는 현재 파일과 링크는 먼저 별도로 보관합니다. 적용 뒤 편집한 내용이 필요하면 출력된 `Pre-restore files` 경로에서 찾으세요.
+`./devsetup backups`로 현재 홈의 백업을 확인하세요. `./devsetup restore`는 가장 최근 백업을, `./devsetup restore <백업 이름>`은 선택한 백업을 복원합니다. 덮어쓴 파일의 내용·권한·심볼릭 링크를 되돌리며 새로 추가된 파일은 남습니다. 복원 시 교체되는 현재 파일과 링크는 별도로 보관합니다. 적용 뒤 편집한 내용이 필요하면 출력된 `Pre-restore files` 경로에서 찾으세요.
 
 | 이전 백업이나 중단된 작업 | 복구 방법 |
 | --- | --- |
-| 첫 번째 Mac의 `before-apply.*` | 백업의 `files/`와 현재 홈을 비교해 필요한 파일만 복사합니다. 건너뛴 파일도 백업에 포함됩니다. `initially-absent.txt`는 당시 없던 파일 목록입니다. |
+| 이전 형식의 `before-apply.*` | 백업의 `files/`와 현재 홈을 비교해 필요한 파일만 복사합니다. 건너뛴 파일도 백업에 포함됩니다. `initially-absent.txt`는 당시 없던 파일 목록입니다. |
 | 이전 형식의 `manifest.tsv` | `~/.local/state/devsetup/backups/`에 있으면 백업 이름을 지정해 복원합니다. |
 | 적용 중 중단된 `.pending.*` | `backups`가 알려주는 `files/`에서 원본을 확인해 복구하고 해당 디렉터리를 백업 목록 밖으로 옮깁니다. |
 
 기본 백업은 `~/.local/state/devsetup/` 아래에 있습니다. `XDG_STATE_HOME`을 따로 지정했다면 당시 경로의 `devsetup/` 아래를 확인하세요.
 
-## 상태와 저장소 변경 확인
+## 저장소 변경 검증
 
-`./devsetup doctor`는 로그인 셸과 비로그인 대화형 셸에서 Node·pnpm·Java가 mise가 선택한 실행 파일로 동작하는지 확인합니다. 설치 중 건너뛴 파일은 `kept`로 표시합니다. 나중에 `doctor`를 따로 실행하면 그 파일도 차이로 보고합니다.
+`make check`로 셸 문법, 패키지 목록 형식, 현재 파일의 민감 정보 패턴과 회귀 테스트를 확인하세요. 로컬에서 도구가 빠져 건너뛴 테스트는 출력에 표시됩니다. GitHub Actions는 PR과 `main` 푸시에서 macOS로 같은 검사를 실행합니다. 계정·인증 정보, 이메일·Git 신원 설정, 내부 주소·프로젝트명과 개인 경로는 기기에 보관하세요. [CI 설정](.github/workflows/check.yml)
 
-푸시 전에 `make check`로 셸 문법, 패키지 목록 형식, 민감 정보와 회귀 테스트를 검사하세요. 일부 도구가 없으면 건너뛴 테스트가 출력됩니다. 계정·인증 정보, 이메일·Git 신원, 내부 주소·프로젝트명, 개인 경로·실명과 로컬 설정은 기기에 둡니다. [공개 전환 절차](PLAN.md#공개-전환)
+[MIT 라이선스](LICENSE)
