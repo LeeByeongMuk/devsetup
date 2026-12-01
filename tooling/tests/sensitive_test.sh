@@ -81,4 +81,47 @@ grep -Fq '.vscode/settings with spaces.json' "$TEST_ROOT/out" || fail 'the track
 rm "$tracked"
 
 "$scan" "$root" > /dev/null || fail 'the tree did not return to clean'
+
+echo 'scenario: history mode names the commit behind a mail, a message and a file that was later removed'
+repo="$TEST_ROOT/history"
+mkdir "$TEST_ROOT/git-home" "$repo"
+noreply="12345+tester${at}users.noreply.github.com"
+# Nothing from the caller's Git settings: no identity, signing or hooks.
+history_git() { env -i HOME="$TEST_ROOT/git-home" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 git -C "$repo" "$@"; }
+# commit_as MAIL MESSAGE records what is staged and prints the commit id.
+commit_as() {
+  history_git -c user.name=tester -c user.email="$1" commit -q --allow-empty -m "$2"
+  history_git rev-parse --short=7 HEAD
+}
+history_git init -q
+printf '%s\n' 'Settings live under $HOME/.config.' > "$repo/notes.md"
+history_git add notes.md
+clean="$(commit_as "$noreply" 'docs: add notes')"
+"$scan" --history "$repo" > /dev/null || fail 'a clean history was rejected'
+
+exposed="$(commit_as "some.person${at}example.org" 'docs: keep the notes')"
+worded="$(commit_as "$noreply" "docs: copy from ${users_dir}/someone/notes")"
+# An ignore rule in the history must not hide a file that was committed anyway.
+printf 'contact.txt\n' > "$repo/.gitignore"
+printf 'contact=some.person%sexample.org\n' "$at" > "$repo/contact.txt"
+history_git add -f .gitignore contact.txt
+added="$(commit_as "$noreply" 'docs: add a contact')"
+history_git rm -q contact.txt
+commit_as "$noreply" 'docs: drop the contact' > /dev/null
+"$scan" "$repo" > /dev/null || fail 'the working tree of the history fixture is not clean'
+if "$scan" --history "$repo" > "$TEST_ROOT/out" 2>&1; then fail 'a history with sensitive values passed'; fi
+for field in author committer; do
+  grep -Fxq "  $exposed ($field)" "$TEST_ROOT/out" || fail "the commit with a personal $field mail was not named"
+done
+grep -Fxq "  messages/$worded" "$TEST_ROOT/out" || fail 'the commit with a home path in its message was not named'
+grep -Fxq "  files/$added/contact.txt" "$TEST_ROOT/out" || fail 'the commit that added the removed file was not named'
+! grep -Fq 'some.person' "$TEST_ROOT/out" || fail 'history mode printed a value'
+[[ "$(grep -c "$clean" "$TEST_ROOT/out")" == 0 ]] || fail 'history mode reported the clean commit'
+
+echo 'scenario: history mode scans only the revisions it is given'
+"$scan" --history "$repo" "$clean" > /dev/null || fail 'a clean revision range was rejected'
+"$scan" --history "$repo" HEAD~1..HEAD > /dev/null || fail 'the last clean commit was rejected'
+if "$scan" --history "$repo" "$added" > /dev/null 2>&1; then fail 'a range ending in a sensitive commit passed'; fi
+if "$scan" --history "$repo" no-such-revision > /dev/null 2>&1; then fail 'an unknown revision passed'; fi
+
 echo 'All sensitive value scenarios passed.'

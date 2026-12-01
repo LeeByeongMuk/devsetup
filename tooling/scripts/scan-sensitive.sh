@@ -1,14 +1,75 @@
 #!/usr/bin/env bash
-# Report files holding values this repository must not publish.
-# Usage: scan-sensitive.sh [DIRECTORY]   (default: this repository)
-# Only file names are printed; a matched value never is.
+# Report files and commits holding values this repository must not publish.
+# Usage: scan-sensitive.sh [DIRECTORY]                          files (default: this repository)
+#        scan-sensitive.sh --history [DIRECTORY [REVISION...]]  commits (default: every ref)
+# Only file names and commit ids are printed; a matched value never is.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+history=0
+if [[ "${1:-}" == --history ]]; then
+  history=1
+  shift
+fi
 root="${1:-$SCRIPT_DIR/../..}"
 [[ -d "$root" ]] || { echo "error: not a directory: $root" >&2; exit 2; }
 root="$(cd "$root" && pwd -P)"
 command -v rg >/dev/null 2>&1 || { echo "error: ripgrep (rg) is required; run ./devsetup packages install" >&2; exit 2; }
+
+# A pushed commit stays reachable from its pull request, so history is checked
+# too. Write out what each commit introduced and scan that copy with the file
+# rules below: files/<commit>/<path> is a file as that commit first held it,
+# messages/<commit> is its message.
+if [[ "$history" -eq 1 ]]; then
+  [[ $# -eq 0 ]] || shift
+  revisions=("$@")
+  [[ ${#revisions[@]} -gt 0 ]] || revisions=(--all)
+  git -C "$root" rev-parse --git-dir >/dev/null 2>&1 || { echo "error: not a Git repository: $root" >&2; exit 2; }
+  commits="$(git -C "$root" rev-list --reverse "${revisions[@]}" --)" || { echo "error: could not list the commits" >&2; exit 2; }
+  work="$(mktemp -d "${TMPDIR:-/tmp}/devsetup-history.XXXXXX")"
+  trap 'rm -rf "$work"' EXIT
+  mkdir -p "$work/scan/messages" "$work/scan/files"
+  : > "$work/seen"
+  at='@'
+  identities=''
+  count=0
+  while IFS= read -r commit; do
+    [[ -n "$commit" ]] || continue
+    count=$((count + 1))
+    short="$(git -C "$root" rev-parse --short=7 "$commit")"
+    # GitHub's noreply addresses are the only mail a commit may carry.
+    for field in author committer; do
+      mail="$(git -C "$root" log -1 --format="%${field:0:1}e" "$commit")"
+      case "$mail" in
+        *"${at}users.noreply.github.com"|"noreply${at}github.com") ;;
+        *) identities+="  $short ($field)"$'\n' ;;
+      esac
+    done
+    git -C "$root" log -1 --format=%B "$commit" > "$work/scan/messages/$short"
+    git -C "$root" ls-tree -r -z "$commit" > "$work/tree"
+    while IFS= read -r -d '' entry; do
+      # Each entry is "<mode> <type> <object>" and the path after a tab.
+      meta="${entry%%$'\t'*}"
+      path="${entry#*$'\t'}"
+      object="${meta##* }"
+      [[ "$meta" == *' blob '* ]] || continue
+      if grep -Fxq -- "$object $path" "$work/seen"; then continue; fi
+      printf '%s\n' "$object $path" >> "$work/seen"
+      mkdir -p "$work/scan/files/$short/$(dirname "$path")"
+      git -C "$root" cat-file blob "$object" > "$work/scan/files/$short/$path"
+    done < "$work/tree"
+  done <<< "$commits"
+  found=0
+  if [[ -n "$identities" ]]; then
+    echo "error: commits whose author or committer mail is not a GitHub noreply address" >&2
+    printf '%s' "$identities" >&2
+    found=1
+  fi
+  "$SCRIPT_DIR/scan-sensitive.sh" "$work/scan" >/dev/null || found=1
+  [[ "$found" -eq 0 ]] || exit 1
+  echo "No sensitive values found in $count commit(s)."
+  exit 0
+fi
 
 failures=0
 file_list="$(mktemp)"

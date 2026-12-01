@@ -62,6 +62,17 @@ else
   bad "sensitive values found in the files listed above"
 fi
 
+# Commits the remote default branch does not have yet can still be rewritten.
+if git -C "$REPO_ROOT" rev-parse -q --verify origin/HEAD >/dev/null 2>&1; then
+  if "$REPO_ROOT/tooling/scripts/scan-sensitive.sh" --history "$REPO_ROOT" origin/HEAD..HEAD >/dev/null; then
+    ok "no sensitive values in the commits ahead of origin"
+  else
+    bad "sensitive values found in the commits listed above"
+  fi
+else
+  echo "skip: commit scan (origin/HEAD is not set)"
+fi
+
 for test_script in "$REPO_ROOT"/tooling/tests/*_test.sh; do
   test_name="$(basename "$test_script" _test.sh)"
   if output="$("$test_script")"; then
