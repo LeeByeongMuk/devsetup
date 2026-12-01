@@ -162,8 +162,20 @@ run_chezmoi() {
 
 # Work inside the verified physical directory. link(2) publishes the complete
 # file only if no editor has already created that name during an apply prompt.
+# $1 is the status from before the apply.
 seed_vscode_keybindings() {
-  local parent="${destination%/}/${VSCODE_KEYBINDINGS%/*}" name="${VSCODE_KEYBINDINGS##*/}" temp
+  local relative_parent="${VSCODE_KEYBINDINGS%/*}" name="${VSCODE_KEYBINDINGS##*/}" parent line temp
+  parent="${destination%/}/$relative_parent"
+  if [[ ! -e "$parent" && ! -L "$parent" ]]; then
+    # Apply asks before re-creating a directory deleted since the last apply.
+    # Skipping that prompt, for the parent or a directory above it, leaves
+    # nowhere to seed. Any other missing parent is an error.
+    while IFS= read -r line; do
+      if [[ "${line:0:2}" == DA && "$relative_parent/" == "${line:3}"/* ]]; then return 0; fi
+    done <<< "$1"
+    echo "error: the VS Code settings directory went missing during apply: $parent" >&2
+    return 1
+  fi
   seed_created="$(
     cd -P -- "$parent" || exit 1
     [[ "$PWD" == "$parent" ]] || fail "unsafe parent for VS Code shortcuts: $parent"
@@ -287,7 +299,7 @@ cmd_apply() {
   DEVSETUP_APPLY_DONE="$done_marker" run_chezmoi apply || result=$?
   if [[ "$result" -eq 0 && "$interrupted" -eq 0 ]]; then
     if [[ -e "$done_marker" ]]; then
-      seed_vscode_keybindings || result=$?
+      seed_vscode_keybindings "$status_output" || result=$?
     else
       echo 'Home apply stopped at the conflict prompt.' >&2
       result=1

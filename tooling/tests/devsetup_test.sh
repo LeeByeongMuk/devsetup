@@ -453,6 +453,32 @@ if answer_after_prompt all-overwrite swap_shortcut_parent | run_home apply > "$T
 fi
 [[ -L "$shortcut_parent" && -z "$(ls -A "$TEST_ROOT/external-shortcuts")" ]] || fail 'the seed wrote through a new symlink'
 
+echo 'scenario: a VS Code directory that goes missing during apply is an error, not a skip'
+# Remove the directory after chezmoi has applied and before the seed.
+cat > "$TEST_ROOT/vanishing-chezmoi" <<'STUB'
+#!/bin/sh
+"$DEVSETUP_TEST_CHEZMOI" "$@" || exit
+for arg do
+  [ "$arg" != apply ] || rm -r "$DEVSETUP_TEST_VANISH"
+done
+exit 0
+STUB
+chmod +x "$TEST_ROOT/vanishing-chezmoi"
+for kind in 'created by this apply' 'present before the apply'; do
+  home="$TEST_ROOT/shortcuts-vanish ${kind%% *}"
+  mkdir "$home"
+  [[ "$kind" == created* ]] || mkdir -p "$home/${keybindings%/*}"
+  echo 'original tmux' > "$home/.tmux.conf"
+  if printf 'all-overwrite\n' | env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$home" \
+      XDG_STATE_HOME="$home/.local/state" CHEZMOI_BIN="$TEST_ROOT/vanishing-chezmoi" \
+      DEVSETUP_TEST_CHEZMOI="$real_chezmoi" DEVSETUP_TEST_VANISH="$home/${keybindings%/*}" \
+      "$devsetup" apply > "$TEST_ROOT/apply.out" 2>&1; then
+    fail "apply ignored a missing VS Code directory ($kind)"
+  fi
+  grep -Fq 'went missing during apply' "$TEST_ROOT/apply.out" || fail "apply did not name the missing VS Code directory ($kind)"
+  [[ -n "$(run_home backups)" ]] || fail "the failed seed dropped the backup of the accepted overwrite ($kind)"
+done
+
 if ! command -v zsh >/dev/null 2>&1; then
   echo 'skip: doctor scenario (zsh is not installed)'
   echo 'All devsetup scenarios passed.'
@@ -583,6 +609,17 @@ rm "$install_home/.tmux.conf"
 printf 'skip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed on a skipped deletion'
 [[ ! -e "$install_home/.tmux.conf" ]] || fail 'install recreated a file whose deletion was kept'
 grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/install.out" || fail 'install hid a skipped deletion'
+
+echo 'scenario: skipping deleted VS Code directories keeps them absent and finishes the install'
+# Only the two directories may prompt: put the skipped .tmux.conf back first.
+cp "$REPO_ROOT/home/dot_tmux.conf" "$install_home/.tmux.conf"
+rm -r "$install_home/Library/Application Support/Code"
+printf 'skip\nskip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 \
+  || fail "install failed after the VS Code directories were skipped: $(tail -n 2 "$TEST_ROOT/install.out")"
+[[ ! -e "$install_home/Library/Application Support/Code" ]] || fail 'install recreated VS Code directories whose deletion was kept'
+for path in 'Library/Application Support/Code' "${keybindings%/*}" "$keybindings"; do
+  grep -Fqx "kept: $path" "$TEST_ROOT/install.out" || fail "install hid the skipped $path"
+done
 
 # A Java launcher on PATH and an installed pnpm whose executable fails must
 # both be diagnosed. Node still runs from the target home's mise installation.
