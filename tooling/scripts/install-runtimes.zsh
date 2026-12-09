@@ -1,6 +1,7 @@
 # Run in the target login shell, after its mise and XDG paths have been set.
 emulate -L zsh
 set -eu
+setopt pipefail
 cd -- "$HOME"
 
 managed="$HOME/.config/mise/config.toml"
@@ -16,11 +17,22 @@ if [[ "$1" == --layout ]]; then
 fi
 
 seed_mise_config() {
+  local mise_bin="$1" source_config="$2"
   [[ "$layout" == custom && ! -e "$config" && ! -L "$config" ]] || return 0
   if [[ -z "${MISE_GLOBAL_CONFIG_FILE:-}" ]]; then
-    # Respect alternate global files and conf.d fragments the user already uses.
-    local -a existing=("${config:h}"/*.toml(N) "${config:h}"/conf.d/*.toml(N))
-    (( ${#existing} == 0 )) || return 0
+    local -a entries=("${config:h}"/*(DN[1]))
+    if (( ${#entries} )); then
+      # Ask mise which files are active in this profile. A backup or an
+      # inactive config.<env>.toml can share the same directory.
+      local loaded file
+      loaded="$("$mise_bin" config ls --json | jq -j '.[] | .path, "\u0000"')" || return 1
+      for file in "${(@0)loaded}"; do
+        [[ -n "$file" ]] || continue
+        if [[ "${file:h}" -ef "${config:h}" || "${file:a}" == "${config:h:a}/conf.d/"* ]]; then
+          return 0
+        fi
+      done
+    fi
   elif [[ "$config" != *.toml ]]; then
     print -u2 -r -- "error: create the selected mise config in its own format before installing: $config"
     return 1
@@ -31,12 +43,12 @@ seed_mise_config() {
   local temp
   temp="$(mktemp "${config:h}/.devsetup-mise.XXXXXX")"
   {
-    cat -- "$1" > "$temp"
+    cat -- "$source_config" > "$temp"
     /bin/link "$temp" "$config" || [[ -f "$config" ]]
   } always {
     rm -f -- "$temp"
   }
 }
 
-seed_mise_config "$2"
+seed_mise_config "$1" "$2"
 exec "$1" install

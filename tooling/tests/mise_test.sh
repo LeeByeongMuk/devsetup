@@ -62,4 +62,28 @@ printf '[tools]\nnode = "22"\n' > "$home/.config/mise/config.local.toml"
 expect node plain "22 $home/.config/mise/config.local.toml"
 expect java plain "lts $home/.config/mise/config.toml"
 
+echo 'scenario: only active custom mise configs prevent the initial seed'
+seed_home="$TEST_ROOT/seed home"
+mkdir -p "$seed_home"
+# Empty tool lists exercise the real install command without any downloads.
+printf '# global defaults\n' > "$TEST_ROOT/seed.toml"
+run_seed() {
+  env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_CONFIG_DIR="$1" MISE_ENV="${2:-}" \
+    /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise_bin" "$TEST_ROOT/seed.toml"
+}
+inactive="$seed_home/.config"
+mkdir -p "$inactive/mise"
+# The old default is still read as a home project config in this layout.
+touch "$inactive/mise/config.toml" "$inactive/backup.toml" "$inactive/config.work.toml"
+run_seed "$inactive"
+cmp -s "$TEST_ROOT/seed.toml" "$inactive/config.toml" || fail 'inactive files prevented seeding'
+
+for active in mise.toml config.local.toml config.work.toml conf.d/extra.toml conf.d/bundle/mise.toml; do
+  directory="$TEST_ROOT/active-${active//\//-}"
+  mkdir -p "$(dirname "$directory/$active")"
+  printf '# existing config\n' > "$directory/$active"
+  run_seed "$directory" work
+  [[ ! -e "$directory/config.toml" ]] || fail "seeded over active $active"
+done
+
 echo 'All mise scenarios passed.'
