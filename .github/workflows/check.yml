@@ -22,4 +22,6 @@ jobs:
           ./devsetup packages install
           brew install --cask ghostty
       - name: Check
+        env:
+          DEVSETUP_REQUIRE_ALL_TESTS: "1"
         run: make check

@@ -17,6 +17,7 @@ required=(
   tooling/scripts/install-runtimes.zsh tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
   tooling/tests/devsetup_test.sh tooling/tests/shell_test.sh
   tooling/tests/mise_test.sh tooling/tests/sensitive_test.sh
+  "home/private_Library/private_Application Support/private_Code/User/keybindings.json"
 )
 missing=0
 for path in "${required[@]}"; do
@@ -64,13 +65,20 @@ fi
 
 for test_script in "$REPO_ROOT"/tooling/tests/*_test.sh; do
   test_name="$(basename "$test_script" _test.sh)"
-  if output="$("$test_script")"; then
-    ok "test: $test_name"
-    # A skipped scenario is not a pass; show it.
-    grep '^skip:' <<< "$output" | sed 's/^/  /' || true
-  else
+  if ! output="$("$test_script")"; then
+    printf '%s\n' "$output" >&2
     bad "test failed: $test_name"
+    continue
   fi
+  skips="$(grep '^skip:' <<< "$output" || true)"
+  if [[ -n "$skips" ]]; then
+    printf '%s\n' "$skips"
+    if [[ "${DEVSETUP_REQUIRE_ALL_TESTS:-0}" == 1 ]]; then
+      bad "test skipped scenarios: $test_name"
+      continue
+    fi
+  fi
+  ok "test: $test_name"
 done
 
 if [[ "$failures" -gt 0 ]]; then
