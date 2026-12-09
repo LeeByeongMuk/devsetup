@@ -11,6 +11,8 @@ git clone https://github.com/LeeByeongMuk/devsetup.git
 cd devsetup
 ```
 
+공개 전 다른 Mac에서 테스트하려면 이 저장소를 읽을 수 있는 계정으로 Git의 HTTPS 인증을 먼저 설정하세요.
+
 먼저 홈 디렉터리에서 바뀔 파일을 확인하세요. 아래 명령은 Homebrew와 기본 CLI를 설치한 뒤 chezmoi로 차이를 보여줍니다. 홈 설정을 적용하는 단계는 다음 `install`입니다. [기본 CLI 목록](Brewfile)
 
 ```sh
@@ -34,8 +36,8 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파�
 ## 선택 앱과 기기별 설정
 
 - 앱·글꼴·VS Code 확장 전체는 `./devsetup packages install apps`로, Ghostty 하나만 필요하면 `brew install --cask ghostty`로 설치합니다. 누락 목록은 `./devsetup packages check` 또는 `./devsetup packages check apps`로 확인하세요. 두 묶음 모두 `--no-upgrade`로 설치하며 새 패키지에 필요한 의존성은 갱신될 수 있습니다. [선택 앱 목록](Brewfile.apps)
-- 기기별 경로와 함수는 `~/.zprofile.local` 또는 `~/.zshrc.local`에, 기기별 런타임 버전은 mise 설정 디렉터리의 `config.local.toml`에 둡니다. mise 설정·데이터 경로를 바꿀 때는 `~/.zshenv`에서 지정하세요. `install`은 사용자 지정 경로에 전역 설정이 없으면 적용한 기본값으로 한 번 생성합니다. 기존 설치에서 경로를 바꿨다면 `mise config ls`로 이전 설정과 새 설정 중 어떤 파일이 읽히는지 확인한 뒤 활성 파일을 수정하세요. 공통 설정을 수정했다면 `./devsetup diff`로 확인한 뒤 `./devsetup apply`로 반영하세요. [공통 홈 설정](home/)
-- 프로젝트가 `.nvmrc`, `.node-version`, `package.json`의 `packageManager` 또는 `mise.toml`로 버전을 지정하면 해당 디렉터리에서 `mise install`을 실행하세요. [전역 기본값](home/dot_config/mise/config.toml) · [프로젝트별 도구와 수동 설정](docs/manual-setup.md)
+- 기기별 경로와 함수는 `~/.zprofile.local` 또는 `~/.zshrc.local`에, 기기별 런타임 버전은 mise 설정 디렉터리의 `config.local.toml`에 둡니다. mise 설정·데이터 경로를 바꿀 때는 `~/.zshenv`에서 지정하세요. `install`은 사용자 지정 경로에 mise가 읽는 전역 설정이 없으면 저장소의 기본값으로 설정 파일을 한 번 생성합니다. 기존 설치에서 경로를 바꿨다면 `mise config ls`로 이전 설정과 새 설정 중 어떤 파일이 읽히는지 확인한 뒤 활성 파일을 수정하세요. 공통 설정을 수정했다면 `./devsetup diff`로 확인한 뒤 `./devsetup apply`로 반영하세요. [공통 홈 설정](home/)
+- 프로젝트가 `.nvmrc`, `.node-version`, `package.json`의 `packageManager`(npm·pnpm) 또는 `mise.toml`로 버전을 지정하면 해당 디렉터리에서 `mise install`을 실행하세요. [전역 기본값](home/dot_config/mise/config.toml) · [프로젝트별 도구와 수동 설정](docs/manual-setup.md)
 - 에이전트 설정은 Codex CLI와 Claude Code를 설치한 뒤 dotagents의 `managed` 방식으로 연결합니다. [Claude Code 설치](https://code.claude.com/docs/en/setup) · [dotagents 설치](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md#managed-설치)
 
 ## 홈 설정 되돌리기
@@ -52,6 +54,8 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파�
 
 ## 저장소 변경 검증
 
-`make check`로 셸 문법, 패키지 목록 형식, 현재 파일의 민감 정보 패턴과 회귀 테스트를 확인하세요. 로컬에서 도구가 빠져 건너뛴 테스트는 출력에 표시됩니다. GitHub Actions는 PR과 `main` 푸시에서 macOS로 같은 검사를 실행합니다. 계정·인증 정보, 이메일·Git 신원 설정, 내부 주소·프로젝트명과 개인 경로는 기기에 보관하세요. [CI 설정](.github/workflows/check.yml)
+`make check`로 셸 문법, 패키지 목록 형식, 현재 파일의 민감 정보 패턴과 회귀 테스트를 확인하세요. 로컬에서 도구가 빠져 건너뛴 테스트는 출력에 표시됩니다. Apple Silicon Mac에서 기본 CLI와 Ghostty를 설치한 뒤 `DEVSETUP_REQUIRE_ALL_TESTS=1 make check`를 실행하면 건너뛴 테스트도 실패로 처리합니다. GitHub Actions는 PR과 `main` 푸시에서 이 조건으로 검사합니다. [CI 설정](.github/workflows/check.yml)
+
+공개 전에는 과거 커밋의 작성자·커미터 이메일, 삭제한 파일, 닫힌 PR도 확인하세요. 계정·인증 정보, 이메일·Git 신원 설정, 내부 주소·프로젝트명과 개인 경로는 기기에 보관하세요. [공개 전 점검](docs/TODO.md#저장소-공개)
 
 [남은 작업](docs/TODO.md) · [MIT 라이선스](LICENSE)

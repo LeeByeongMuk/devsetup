@@ -16,4 +16,4 @@
 | VS Code·Antigravity | 단축키를 옮긴 뒤 통합 터미널에서 `Shift+Enter` 동작을 확인하세요. Antigravity IDE는 `brew install --cask antigravity-ide`로 설치합니다. 편집기별 확장·자동 저장 값을 복원하고 기기 ID가 든 `argv.json`은 기기에 둡니다. [Antigravity IDE 패키지](https://formulae.brew.sh/cask/antigravity-ide) |
 | WebStorm·IntelliJ IDEA | Toolbox에서 IDE를 설치한 뒤 설정 동기화 또는 내보낸 파일로 테마·단축키를 복원하세요. [JetBrains 설정 이전](https://www.jetbrains.com/help/webstorm/sharing-your-ide-settings.html) |
 | macOS·Rectangle | 입력 소스, Finder 보기 및 Dock은 시스템에서 설정합니다. Rectangle 단축키는 이전 Mac에서 내보낸 JSON을 가져오세요. |
-| App Store·DMG 앱 | OpenUsage는 릴리스에서 DMG를 받고, Amphetamine과 카카오톡은 App Store에서 설치하세요. [OpenUsage](https://github.com/kimchanhyung98/egasu/releases/latest) · [Amphetamine](https://apps.apple.com/kr/app/amphetamine/id937984704) · [카카오톡](https://apps.apple.com/kr/app/kakaotalk/id869223134) |
+| App Store·DMG 앱 | egasu는 릴리스에서 DMG를 받고, Amphetamine과 카카오톡은 App Store에서 설치하세요. [egasu](https://github.com/kimchanhyung98/egasu/releases/latest) · [Amphetamine](https://apps.apple.com/kr/app/amphetamine/id937984704) · [카카오톡](https://apps.apple.com/kr/app/kakaotalk/id869223134) |
