@@ -96,6 +96,10 @@ esac
 STUB
   chmod +x "$TEST_ROOT/installed-brew"
   printf '#!/bin/bash\nmkdir -p "%s/bin"\ncp "%s" "%s/bin/brew"\n' "$new_prefix" "$TEST_ROOT/installed-brew" "$new_prefix" > "$TEST_ROOT/installer"
+  if env PATH="$clean_path" BREW="$new_prefix/missing" HOMEBREW_PREFIX="$new_prefix" DEVSETUP_BREW_INSTALLER="$TEST_ROOT/installer" "$devsetup" bootstrap > /dev/null 2>&1; then
+    fail 'bootstrap accepted a missing BREW override'
+  fi
+  [[ ! -e "$new_prefix" ]] || fail 'bootstrap ran the installer despite an invalid BREW override'
   output="$(env PATH="$clean_path" HOMEBREW_PREFIX="$new_prefix" DEVSETUP_BREW_INSTALLER="$TEST_ROOT/installer" "$devsetup" bootstrap)" \
     || fail 'bootstrap failed with a working installer'
   [[ -x "$new_prefix/bin/brew" ]] || fail 'bootstrap did not run the installer'
@@ -104,6 +108,13 @@ STUB
   if env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_BREW_INSTALLER="$TEST_ROOT/broken-installer" "$devsetup" bootstrap > /dev/null 2>&1; then
     fail 'bootstrap reported success although Homebrew is still missing'
   fi
+  for broken in shellenv --version; do
+    rm "$new_prefix/bin/brew"
+    printf '#!/bin/sh\n[ "$1" != "%s" ]\n' "$broken" > "$TEST_ROOT/installed-brew"
+    if env PATH="$clean_path" HOMEBREW_PREFIX="$new_prefix" DEVSETUP_BREW_INSTALLER="$TEST_ROOT/installer" "$devsetup" bootstrap > "$TEST_ROOT/bootstrap.out" 2>&1; then
+      fail "bootstrap reported success after brew $broken failed"
+    fi
+  done
 else
   echo 'skip: bootstrap installer scenario (Apple Silicon macOS only)'
 fi

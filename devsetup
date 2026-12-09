@@ -43,14 +43,16 @@ USAGE
 # Print the path of a tool. An explicit override must work; otherwise look on
 # PATH and then in the Homebrew prefix, which a new Mac has not put on PATH yet.
 find_tool() {
-  local name="$1" override="${2:-}" candidate
+  local name="$1" override="${2:-}" candidate path
+  local -a candidates
   if [[ -n "$override" ]]; then
-    command -v "$override" 2>/dev/null || return 1
-    return 0
+    candidates=("$override")
+  else
+    candidates=("$name" "${HOMEBREW_PREFIX:-/opt/homebrew}/bin/$name")
   fi
-  for candidate in "$name" "${HOMEBREW_PREFIX:-/opt/homebrew}/bin/$name"; do
-    if command -v "$candidate" >/dev/null 2>&1; then
-      command -v "$candidate"
+  for candidate in "${candidates[@]}"; do
+    if path="$(type -P "$candidate")" && [[ -f "$path" && -x "$path" ]]; then
+      printf '%s\n' "$path"
       return 0
     fi
   done
@@ -58,11 +60,12 @@ find_tool() {
 }
 
 cmd_bootstrap() {
-  local brew installer
+  local brew installer shellenv version
   if brew="$(find_tool brew "${BREW:-}")"; then
     echo "Homebrew is already installed: $brew"
     return 0
   fi
+  [[ -z "${BREW:-}" ]] || fail "BREW does not point to an executable; check the override before installing Homebrew"
   [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail "bootstrap supports Apple Silicon macOS only"
   installer="${DEVSETUP_BREW_INSTALLER:-}"
   if [[ -z "$installer" ]]; then
@@ -75,8 +78,10 @@ cmd_bootstrap() {
   # The installer asks for the password and installs the Command Line Tools.
   /bin/bash "$installer"
   brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew was not found after the installer finished"
-  eval "$("$brew" shellenv bash)"
-  echo "Homebrew is ready: $("$brew" --version | sed -n 1p)"
+  shellenv="$("$brew" shellenv bash)" || fail "installed Homebrew could not provide its shell environment"
+  eval "$shellenv"
+  version="$("$brew" --version)" || fail "installed Homebrew could not report its version"
+  echo "Homebrew is ready: ${version%%$'\n'*}"
 }
 
 brewfile_for() {
