@@ -174,10 +174,64 @@ run_chezmoi() {
   fi
 }
 
-# chezmoi returns 1 without a diagnostic for --error-on-conflict. Ask here so
-# an editor changing a skipped file cannot make restore claim it as an overwrite.
+# Save the file immediately before each possible write. After a conflict the
+# caller may wait for an answer while an editor changes this or a later file.
+apply_one() {
+  local target="$1" path="$2" option="$3" kind=new mode=- saved='' code=0 error
+  conflict=0
+  ( check_parents "$destination" "$path" ) || return 1
+  if [[ ! -d "${target%/*}" ]]; then
+    echo "error: expected a parent directory for $target" >&2
+    return 1
+  fi
+  if grep -Fxq -- "$path" <<< "$dirs"; then
+    if [[ -L "$target" || ( -e "$target" && ! -d "$target" ) ]]; then
+      echo "error: expected an ordinary parent directory at $target; move it before applying" >&2
+      return 1
+    fi
+    [[ ! -d "$target" ]] || return 0
+  elif [[ -L "$target" || -f "$target" ]]; then
+    if [[ -z "$staging" ]]; then
+      ( umask 077; mkdir -p "$backups_root" ) || return 1
+      staging="$(mktemp -d "$backups_root/.pending.XXXXXX")" || return 1
+    fi
+    saved="$staging/files/$path"
+    mkdir -p "$(dirname "$saved")" || return 1
+    cp -Pp "$target" "$saved" || return 1
+    if [[ -L "$saved" ]]; then
+      kind=link
+    else
+      kind=file
+      mode="$(stat -f '%Lp' "$saved")" || return 1
+    fi
+  elif [[ -e "$target" ]]; then
+    echo "error: move the directory or special file at $target before applying" >&2
+    return 1
+  fi
+
+  error="$(chezmoi_cli apply --recursive=false "$option" -- "$target" 2>&1)" || code=$?
+  # An unresolved chezmoi conflict returns 1 without changing the target or
+  # printing a diagnostic. Drop this copy and take a fresh one on overwrite.
+  if [[ "$option" == --error-on-conflict && "$code" -eq 1 && -z "$error" ]]; then
+    conflict=1
+    code=0
+  fi
+  if [[ -n "$saved" ]]; then
+    if [[ "$conflict" -eq 1 ]] || matches_backup "$kind" "$mode" "$saved" "$target"; then
+      rm -f "$saved" || return 1
+    else
+      # Even a failed apply can have written the target before reporting an error.
+      modified_entries+="$kind"$'\t'"$mode"$'\t'"$path"$'\n'
+    fi
+  elif [[ "$conflict" -eq 0 && ( -e "$target" || -L "$target" ) ]]; then
+    new_entries+="new"$'\t-'$'\t'"$path"$'\n'
+  fi
+  [[ -z "$error" ]] || printf '%s\n' "$error" >&2
+  return "$code"
+}
+
 apply_targets() {
-  local target path parent error code answer bulk=''
+  local target path parent conflict answer bulk=''
   for target do
     [[ "$interrupted" -eq 0 ]] || return "$interrupted"
     path="${target#"$destination"/}"
@@ -187,23 +241,8 @@ apply_targets() {
       preserved_paths+="$path"$'\n'
       continue
     fi
-    ( check_parents "$destination" "$path" ) || return 1
-    if [[ ! -d "${target%/*}" ]]; then
-      echo "error: expected a parent directory for $target" >&2
-      return 1
-    fi
-    code=0
-    error="$(chezmoi_cli apply --recursive=false --error-on-conflict -- "$target" 2>&1)" || code=$?
-    if [[ "$code" -eq 0 ]]; then
-      written_paths+="$path"$'\n'
-      continue
-    fi
-    if [[ "$code" -ne 1 || -n "$error" ]]; then
-      # A filesystem error can follow a successful write.
-      written_paths+="$path"$'\n'
-      printf '%s\n' "$error" >&2
-      return "$code"
-    fi
+    apply_one "$target" "$path" --error-on-conflict || return $?
+    [[ "$conflict" -eq 1 ]] || continue
     while :; do
       answer="$bulk"
       if [[ -z "$answer" ]]; then
@@ -219,13 +258,7 @@ apply_targets() {
           break ;;
         o|overwrite|a|all-overwrite)
           if [[ "$answer" == a || "$answer" == all-overwrite ]]; then bulk=overwrite; fi
-          ( check_parents "$destination" "$path" ) || return 1
-          if [[ -e "$target" && ! -f "$target" && ! -L "$target" ]]; then
-            echo "error: move the directory or special file at $target before applying" >&2
-            return 1
-          fi
-          written_paths+="$path"$'\n'
-          chezmoi_cli apply --recursive=false --force -- "$target" || return 1
+          apply_one "$target" "$path" --force || return $?
           break ;;
       esac
     done
@@ -275,29 +308,6 @@ lock_home() {
   try_home_lock || fail "cannot lock $destination for apply or restore; check for an active operation"
 }
 
-# Stage the original files before chezmoi asks which changes to apply.
-stage_backup() {
-  local status_output="$1" line action path target
-  while IFS= read -r line; do
-    action="${line:1:1}"
-    [[ "$action" == M || "$action" == D ]] || continue
-    path="${line:3}"
-    target="$destination/$path"
-    if [[ -z "$staging" ]]; then
-      ( umask 077; mkdir -p "$backups_root" )
-      staging="$(mktemp -d "$backups_root/.pending.XXXXXX")"
-    fi
-    mkdir -p "$staging/files/$(dirname "$path")"
-    [[ -L "$target" || -f "$target" ]] || fail "expected an existing file at $target"
-    cp -Pp "$target" "$staging/files/$path"
-    if [[ -L "$target" ]]; then
-      printf 'link\t-\t%s\n' "$path"
-    else
-      printf 'file\t%s\t%s\n' "$(stat -f '%Lp' "$target")" "$path"
-    fi >> "$staging/candidates.tsv"
-  done <<< "$status_output"
-}
-
 matches_backup() {
   local kind="$1" mode="$2" saved="$3" target="$4"
   if [[ "$kind" == link ]]; then
@@ -309,33 +319,16 @@ matches_backup() {
 
 # Publish only changes chezmoi actually made, including after a partial apply.
 finish_backup() {
-  local status_output="$1" kind mode path target saved line base name sequence=0
+  local base name sequence=0
   [[ -n "$staging" ]] || return 0
-  while IFS=$'\t' read -r kind mode path; do
-    target="$destination/$path"
-    saved="$staging/files/$path"
-    if ! grep -Fxq -- "$path" <<< "$written_paths" || matches_backup "$kind" "$mode" "$saved" "$target"; then
-      rm -f "$saved"
-    else
-      printf '%s\t%s\t%s\n' "$kind" "$mode" "$path" >> "$staging/manifest.tsv"
-    fi
-  done < "$staging/candidates.tsv"
-  rm "$staging/candidates.tsv"
-  if [[ ! -s "$staging/manifest.tsv" ]]; then
+  if [[ -z "$modified_entries" ]]; then
     rm -r "$staging"
     return 0
   fi
-  while IFS= read -r line; do
-    [[ "${line:1:1}" == A ]] || continue
-    path="${line:3}"
-    if [[ "$path" == "$VSCODE_KEYBINDINGS" ]]; then
-      [[ "$seed_created" == yes ]] || continue
-    else
-      grep -Fxq -- "$path" <<< "$written_paths" || continue
-    fi
-    [[ -e "$destination/$path" || -L "$destination/$path" ]] || continue
-    printf 'new\t-\t%s\n' "$path" >> "$staging/manifest.tsv"
-  done <<< "$status_output"
+  if [[ "$seed_created" == yes ]]; then
+    new_entries+="new"$'\t-'$'\t'"$VSCODE_KEYBINDINGS"$'\n'
+  fi
+  printf '%s%s' "$modified_entries" "$new_entries" > "$staging/manifest.tsv"
   base="$(date +%Y%m%d-%H%M%S)"
   name="$base"
   while [[ -e "$backups_root/$name" ]]; do
@@ -351,16 +344,12 @@ cmd_apply() {
   setup_chezmoi
   lock_home
   local status_output staging='' result=0 interrupted=0 seed_created=''
-  local preserved_paths='' written_paths=''
+  local preserved_paths='' modified_entries='' new_entries=''
   status_output="$(run_chezmoi status)"
   if [[ -z "$status_output" ]]; then
     echo "Home files already match this repository."
     return 0
   fi
-  # Until staging finishes, chezmoi has not written any destination files.
-  trap '[[ -z "${staging:-}" ]] || rm -r "$staging"' EXIT
-  stage_backup "$status_output"
-  trap - EXIT
   # An interrupt at a later conflict prompt can follow successful writes.
   # Allow the foreground chezmoi to exit, then finish the undo manifest.
   trap 'interrupted=130' INT
@@ -370,7 +359,7 @@ cmd_apply() {
   if [[ "$result" -eq 0 && "$interrupted" -eq 0 ]]; then
     seed_vscode_keybindings || result=$?
   fi
-  finish_backup "$status_output"
+  finish_backup
   trap - INT TERM HUP
   [[ "$interrupted" -eq 0 ]] || return "$interrupted"
   if [[ "$result" -eq 0 && -n "${1:-}" ]]; then

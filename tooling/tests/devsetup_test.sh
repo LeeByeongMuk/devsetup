@@ -476,6 +476,25 @@ race_manifest="$(find "$home/.local/state" -name manifest.tsv)"
 [[ -f "$race_manifest" ]] || fail 'the accepted .tmux.conf overwrite was not backed up'
 if grep -Fq "$keybindings" "$race_manifest"; then fail "apply claimed the editor's shortcuts in its backup"; fi
 
+echo 'scenario: restore recovers the versions that existed when overwrite was accepted'
+(
+  home="$TEST_ROOT/overwrite-race"
+  mkdir "$home"
+  echo 'before the prompt' > "$home/.tmux.conf"
+  save_at_prompt() {
+    echo 'saved while waiting' > "$home/.tmux.conf"
+    echo 'created while waiting' > "$home/.zshrc"
+    chmod 600 "$home/.zshrc"
+  }
+  : > "$TEST_ROOT/race.out"
+  answer_after_prompt all-overwrite save_at_prompt |
+    run_home apply > "$TEST_ROOT/race.out" 2>&1 || fail 'apply failed after concurrent edits'
+  cmp -s "$home/.zshrc" "$REPO_ROOT/home/dot_zshrc" || fail 'the accepted overwrite was not applied'
+  run_home restore > /dev/null
+  [[ "$(cat "$home/.tmux.conf")" == 'saved while waiting' ]] || fail 'restore lost the last save to the conflicting file'
+  [[ "$(cat "$home/.zshrc")" == 'created while waiting' && "$(mode_of "$home/.zshrc")" == 600 ]] || fail 'restore lost a file created during an earlier prompt'
+)
+
 echo 'scenario: shortcuts stay inside the target home when an editor replaces a parent with a link'
 echo 'another tmux edit' > "$home/.tmux.conf"
 rm "$home/$keybindings"
