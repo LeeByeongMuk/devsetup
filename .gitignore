@@ -6,3 +6,17 @@
 .claude/
 .codex/
 .gemini/
+
+# Environment files, credentials and private keys belong on the machine.
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+**/.aws/credentials
+auth.json
+credentials.json
+cookies.json
+*.pem
+*.key
+*.p12

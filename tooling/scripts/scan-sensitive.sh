@@ -11,8 +11,18 @@ root="$(cd "$root" && pwd -P)"
 command -v rg >/dev/null 2>&1 || { echo "error: ripgrep (rg) is required; run ./devsetup packages install" >&2; exit 2; }
 
 failures=0
-file_list="$(mktemp)"
-trap 'rm -f "$file_list"' EXIT
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+file_list="$scratch/paths"
+
+# Git publishes the link text itself. Scan a private copy without following
+# the link or opening a file outside the checkout.
+add_link() {
+  local link="$1" copy="$scratch/links/${1#"$root/"}"
+  mkdir -p "${copy%/*}"
+  readlink "$link" > "$copy"
+  scan_paths+=("$copy")
+}
 
 # Git's index includes tracked files even if a later ignore rule matches them.
 # Keep ignored, untracked machine settings out of the content scan.
@@ -22,11 +32,18 @@ if [[ "$(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]]
   scan_paths=()
   while IFS= read -r -d '' path; do
     file="$root/$path"
-    [[ -f "$file" && ! -L "$file" ]] || continue
+    [[ -f "$file" || -L "$file" ]] || continue
     # A tracked directory may have been replaced locally with a symlink.
     [[ "$(cd "${file%/*}" && pwd -P)" == "${file%/*}" ]] || continue
-    scan_paths+=("$file")
+    if [[ -L "$file" ]]; then
+      add_link "$file"
+    else
+      scan_paths+=("$file")
+    fi
   done < "$file_list"
+else
+  find "$root" -name .git -prune -o -type l -print0 > "$file_list"
+  while IFS= read -r -d '' file; do add_link "$file"; done < "$file_list"
 fi
 
 report() {
@@ -34,7 +51,8 @@ report() {
   [[ -n "$files" ]] || return 0
   echo "error: $message" >&2
   while IFS= read -r file; do
-    echo "  ${file#"$root/"}" >&2
+    file="${file#"$scratch/links/"}"
+    printf '  %s\n' "${file#"$root/"}" >&2
   done <<< "$files"
   failures=$((failures + 1))
 }
@@ -46,7 +64,7 @@ search() {
   local start status
   for ((start=0; start<${#scan_paths[@]}; start+=128)); do
     status=0
-    rg --files-with-matches --hidden --glob '!.git' "$@" -- "${scan_paths[@]:start:128}" || status=$?
+    rg --no-config --files-with-matches --hidden --glob '!.git' "$@" -- "${scan_paths[@]:start:128}" || status=$?
     [[ "$status" -le 1 ]] || { echo "error: the scan could not run" >&2; exit 2; }
   done
 }
@@ -56,7 +74,7 @@ search_except() {
   local pattern="$1" allowed="$2" file matches
   search --null --regexp "$pattern" > "$file_list" || exit 2
   while IFS= read -r -d '' file; do
-    matches="$(rg --only-matching --no-filename --no-line-number --regexp "$pattern" -- "$file")" || exit 2
+    matches="$(rg --no-config --only-matching --no-filename --no-line-number --regexp "$pattern" -- "$file")" || exit 2
     if grep -Evq -- "$allowed" <<< "$matches"; then
       printf '%s\n' "$file"
     fi
@@ -64,10 +82,17 @@ search_except() {
   return 0
 }
 
-files="$(find "$root" -path "$root/.git" -prune -o -type f \( -name '.env' -o -name 'auth.json' -o -name 'credentials.json' -o -name 'cookies.json' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' \) -print)"
+# Include chezmoi source names as well as the resulting dotfiles.
+files="$(find "$root" -name .git -prune -o \( -type f -o -type l \) \( \
+  \( -name '.env' -o -name '.env.*' -o -name 'dot_env' -o -name 'dot_env.*' -o -name 'private_dot_env' -o -name 'private_dot_env.*' \) \
+     ! -name '*.example' ! -name '*.sample' ! -name '*.template' \
+  -o -name 'auth.json' -o -name 'private_auth.json' -o -name 'credentials.json' -o -name 'private_credentials.json' \
+  -o -name 'cookies.json' -o -name 'private_cookies.json' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' \
+  -o -path '*/.aws/credentials' -o -path '*dot_aws/private_credentials' -o -path '*dot_aws/credentials' \
+  \) -print)"
 report "file names that usually hold secrets" "$files"
 
-files="$(search --regexp '(\bsk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)')"
+files="$(search --regexp '(\bsk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN (RSA |DSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----)')"
 report "possible secret values" "$files"
 
 files="$(search --fixed-strings --regexp "$root")"
