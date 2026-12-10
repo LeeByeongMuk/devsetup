@@ -21,7 +21,7 @@ jobs:
         run: |
           brew update
           ./devsetup packages install
-          # The runner can have an older mise that cannot fetch Sigstore's trust root.
+          # Older Homebrew builds of mise cannot reach Sigstore over TLS 1.3.
           brew upgrade --formula mise
           brew install --cask ghostty
       - name: Check
