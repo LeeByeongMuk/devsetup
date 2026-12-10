@@ -25,3 +25,9 @@ jobs:
         env:
           DEVSETUP_REQUIRE_ALL_TESTS: "1"
         run: make check
+      - name: Install and verify the base runtimes in a fresh home
+        run: |
+          export DEVSETUP_HOME
+          DEVSETUP_HOME="$(mktemp -d "$RUNNER_TEMP/devsetup.XXXXXX")"
+          ./devsetup install </dev/null
+          ./devsetup doctor
