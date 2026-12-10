@@ -82,10 +82,29 @@ if env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" "$devsetup" packages check 
 fi
 grep -q 'devsetup bootstrap' "$TEST_ROOT/error" || fail 'a missing Homebrew does not point to bootstrap'
 
+echo 'scenario: unsupported platforms stop before setup even with Homebrew installed'
+platform_bin="$TEST_ROOT/platform-bin"
+platform_home="$TEST_ROOT/platform-home"
+mkdir "$platform_bin" "$platform_home"
+printf '%s\n' '#!/bin/sh' 'echo "$TEST_PLATFORM"' > "$platform_bin/uname"
+chmod +x "$platform_bin/uname"
+: > "$DEVSETUP_TEST_ARGS"
+for platform in 'Darwin x86_64' 'Linux arm64'; do
+  for action in bootstrap install; do
+    if env PATH="$platform_bin:$clean_path" TEST_PLATFORM="$platform" BREW="$stub_brew" \
+        DEVSETUP_HOME="$platform_home" XDG_STATE_HOME="$platform_home/state" \
+        "$devsetup" "$action" > /dev/null 2> "$TEST_ROOT/error"; then
+      fail "$action accepted $platform"
+    fi
+    grep -Fq 'Apple Silicon macOS' "$TEST_ROOT/error" || fail "$action did not identify the supported platform"
+  done
+done
+[[ ! -s "$DEVSETUP_TEST_ARGS" && -z "$(ls -A "$platform_home")" ]] || fail 'unsupported platform reached Homebrew or changed home'
+
 echo 'scenario: bootstrap leaves an installed Homebrew alone and installs a missing one'
-output="$(env PATH="$clean_path" BREW="$stub_brew" "$devsetup" bootstrap)"
-grep -q 'already installed' <<< "$output" || fail 'bootstrap did not notice the installed Homebrew'
 if [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]; then
+  output="$(env PATH="$clean_path" BREW="$stub_brew" "$devsetup" bootstrap)"
+  grep -q 'already installed' <<< "$output" || fail 'bootstrap did not notice the installed Homebrew'
   new_prefix="$TEST_ROOT/new-prefix"
   cat > "$TEST_ROOT/installed-brew" <<'STUB'
 #!/bin/sh

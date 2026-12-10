@@ -61,12 +61,12 @@ find_tool() {
 
 cmd_bootstrap() {
   local brew installer shellenv version
+  [[ "$(uname -sm)" == 'Darwin arm64' ]] || fail "$command_name supports Apple Silicon macOS only"
   if brew="$(find_tool brew "${BREW:-}")"; then
     echo "Homebrew is already installed: $brew"
     return 0
   fi
   [[ -z "${BREW:-}" ]] || fail "BREW does not point to an executable; check the override before installing Homebrew"
-  [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail "bootstrap supports Apple Silicon macOS only"
   installer="${DEVSETUP_BREW_INSTALLER:-}"
   if [[ -z "$installer" ]]; then
     downloaded_installer="$(mktemp "${TMPDIR:-/tmp}/devsetup-homebrew.XXXXXX")"
