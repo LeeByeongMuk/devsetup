@@ -27,6 +27,8 @@ cd devsetup
 
 `install`은 기본 패키지를 확인하고 홈 설정을 적용한 뒤 mise 런타임을 설치합니다. 마지막에 `doctor`가 로그인 셸과 비로그인 대화형 셸에서 도구의 경로와 실행 여부를 확인합니다. 설치 후 새 터미널을 열거나 `exec /bin/zsh -l`을 실행하세요. 나중에 같은 진단을 실행하려면 `./devsetup doctor`를 사용하세요.
 
+기존 Mac에서 pnpm 설치 중 Sigstore의 `bad protocol version` 오류가 나오면 `brew update && brew upgrade mise`로 mise를 갱신한 뒤 `./devsetup install`을 다시 실행하세요. Homebrew용 mise 2026.12.2에서 서명 검증 서버에 연결할 때 발생하던 오류가 수정됐습니다. [mise 수정 내역](https://github.com/jdx/mise/pull/16410)
+
 기존 홈 파일과 충돌하면 `skip`으로 해당 파일을 보존하고 계속할 수 있습니다. `quit`은 설치를 중단하며, 이미 덮어쓴 파일은 백업으로 되돌릴 수 있습니다. 설치 중 건너뛴 파일은 `kept`로 표시하고 이후 별도로 실행한 `doctor`에서는 차이로 보고합니다. [복원 방법](#홈-설정-되돌리기)
 
 VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파일을 만듭니다. 기존 파일을 쓰고 있다면 원하는 항목만 직접 복사하세요. [단축키 원본](home/private_Library/private_Application%20Support/private_Code/User/keybindings.json)
