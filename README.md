@@ -11,8 +11,6 @@ git clone https://github.com/LeeByeongMuk/devsetup.git
 cd devsetup
 ```
 
-공개 전 다른 Mac에서 테스트하려면 이 저장소를 읽을 수 있는 계정으로 Git의 HTTPS 인증을 먼저 설정하세요.
-
 먼저 홈 디렉터리에서 바뀔 파일을 확인하세요. 아래 명령은 Homebrew와 기본 CLI를 설치한 뒤 chezmoi로 차이를 보여줍니다. 홈 설정을 적용하는 단계는 다음 `install`입니다. [기본 CLI 목록](Brewfile)
 
 ```sh
@@ -55,7 +53,9 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파�
 
 ## 저장소 변경 검증
 
-`make check`로 셸 문법, 패키지 목록 형식, 현재 파일의 민감 정보 패턴과 회귀 테스트를 확인하세요. 로컬에서 도구가 빠져 건너뛴 테스트는 출력에 표시됩니다. Apple Silicon Mac에서 기본 CLI와 Ghostty를 설치한 뒤 `DEVSETUP_REQUIRE_ALL_TESTS=1 make check`를 실행하면 건너뛴 테스트도 실패로 처리합니다. GitHub Actions는 PR과 `main` 푸시에서 이 조건으로 검사합니다. [CI 설정](.github/workflows/check.yml)
+`make check`는 셸 문법, 패키지 목록 형식, 민감 정보 패턴과 회귀 테스트를 검사합니다. Git이 무시하는 로컬 파일도 `.env.local`이나 개인 키처럼 민감한 파일명이면 검사에 걸리므로 체크아웃 밖에 보관하세요.
+
+로컬에서 도구가 빠져 건너뛴 테스트는 출력에 표시됩니다. Apple Silicon Mac에서 기본 CLI와 Ghostty를 설치한 뒤 `DEVSETUP_REQUIRE_ALL_TESTS=1 make check`를 실행하면 건너뛴 테스트도 실패로 처리합니다. GitHub Actions는 이 검사에 이어 빈 임시 홈에서 `./devsetup install`로 Node·pnpm·JDK를 설치하고 `./devsetup doctor`를 다시 실행합니다. [CI 설정](.github/workflows/check.yml)
 
 공개 전에는 과거 커밋의 작성자·커미터 이메일, 삭제한 파일, 닫힌 PR도 확인하세요. 계정·인증 정보, 이메일·Git 신원 설정, 내부 주소·프로젝트명과 개인 경로는 기기에 보관하세요. [공개 전 점검](docs/TODO.md#저장소-공개)
 
