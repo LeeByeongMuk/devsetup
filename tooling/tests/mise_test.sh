@@ -62,9 +62,18 @@ printf '[tools]\nnode = "22"\n' > "$home/.config/mise/config.local.toml"
 expect node plain "22 $home/.config/mise/config.local.toml"
 expect java plain "lts $home/.config/mise/config.toml"
 
-echo 'scenario: only active custom mise configs prevent the initial seed'
 seed_home="$TEST_ROOT/seed home"
 mkdir -p "$seed_home"
+echo 'scenario: a custom XDG config home reports the managed Git and Ghostty files'
+xdg_layout() {
+  env -i HOME="$seed_home" XDG_CONFIG_HOME="$1" /bin/zsh \
+    "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout 2>"$TEST_ROOT/layout.err"
+}
+[[ "$(xdg_layout "$seed_home/.config/")" == default && ! -s "$TEST_ROOT/layout.err" ]] || fail 'unexpected diagnostic for the default XDG config home'
+[[ "$(xdg_layout "$seed_home/user config")" == custom ]] || fail 'wrong mise layout for a custom XDG config home'
+grep -Fq '~/.config/git/ignore and ~/.config/ghostty/config.ghostty' "$TEST_ROOT/layout.err" || fail 'custom XDG layout omitted active-file guidance'
+
+echo 'scenario: only active custom mise configs prevent the initial seed'
 # Empty tool lists exercise the real install command without any downloads.
 printf '# global defaults\n' > "$TEST_ROOT/seed.toml"
 run_seed() {

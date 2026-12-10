@@ -4,14 +4,19 @@ set -eu
 setopt pipefail
 cd -- "$HOME"
 
-managed="$HOME/.config/mise/config.toml"
-config_dir="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}"
+default_config_home="$HOME/.config"
+config_home="${XDG_CONFIG_HOME:-$default_config_home}"
+managed="$default_config_home/mise/config.toml"
+config_dir="${MISE_CONFIG_DIR:-$config_home/mise}"
 config="${MISE_GLOBAL_CONFIG_FILE:-$config_dir/config.toml}"
 # mise expands a leading ~/ even when the variable was set literally.
 config="${config/#\~\//$HOME/}"
 layout=custom
 [[ "${config:a}" != "${managed:a}" ]] || layout=default
 if [[ "$1" == --layout ]]; then
+  if [[ "$config_home" == /* && "${config_home:A}" != "${default_config_home:A}" ]]; then
+    print -u2 -r -- 'Note: devsetup manages ~/.config/git/ignore and ~/.config/ghostty/config.ghostty. With a custom XDG_CONFIG_HOME, check the active files as described in docs/manual-setup.md.'
+  fi
   print -r -- "$layout"
   exit 0
 fi

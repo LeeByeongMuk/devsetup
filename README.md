@@ -36,7 +36,8 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파�
 ## 선택 앱과 기기별 설정
 
 - 앱·글꼴·VS Code 확장 전체는 `./devsetup packages install apps`로, Ghostty 하나만 필요하면 `brew install --cask ghostty`로 설치합니다. 누락 목록은 `./devsetup packages check` 또는 `./devsetup packages check apps`로 확인하세요. 두 묶음 모두 `--no-upgrade`로 설치하며 새 패키지에 필요한 의존성은 갱신될 수 있습니다. [선택 앱 목록](Brewfile.apps)
-- 기기별 경로와 함수는 `~/.zprofile.local` 또는 `~/.zshrc.local`에, 기기별 런타임 버전은 mise 설정 디렉터리의 `config.local.toml`에 둡니다. mise 설정·데이터 경로를 바꿀 때는 `~/.zshenv`에서 지정하세요. `install`은 사용자 지정 경로에 mise가 읽는 전역 설정이 없으면 저장소의 기본값으로 설정 파일을 한 번 생성합니다. 기존 설치에서 경로를 바꿨다면 `mise config ls`로 이전 설정과 새 설정 중 어떤 파일이 읽히는지 확인한 뒤 활성 파일을 수정하세요. 공통 설정을 수정했다면 `./devsetup diff`로 확인한 뒤 `./devsetup apply`로 반영하세요. [공통 홈 설정](home/)
+- 기기별 경로와 함수는 `~/.zprofile.local` 또는 `~/.zshrc.local`에, 기기별 런타임 버전은 mise 설정 디렉터리의 `config.local.toml`에 둡니다. mise 설정·데이터 경로만 바꾸려면 `~/.zshenv`에서 `MISE_CONFIG_DIR`·`MISE_DATA_DIR`를 지정하세요. `install`은 사용자 지정 경로에 mise가 읽는 전역 설정이 없으면 저장소의 기본값으로 설정 파일을 한 번 생성합니다. 기존 설치에서 경로를 바꿨다면 `mise config ls`로 이전 설정과 새 설정 중 어떤 파일이 읽히는지 확인한 뒤 활성 파일을 수정하세요. 공통 설정을 수정했다면 `./devsetup diff`로 확인한 뒤 `./devsetup apply`로 반영하세요. [공통 홈 설정](home/)
+- `XDG_CONFIG_HOME`을 다른 경로로 지정해도 devsetup은 Git과 Ghostty 공통 설정을 `~/.config`에 적용합니다. 각 앱이 실제로 읽는 파일에 원하는 항목을 반영하세요. [Git과 Ghostty 설정 경로 확인](docs/manual-setup.md#xdg_config_home을-바꾼-경우)
 - 프로젝트가 `.nvmrc`, `.node-version`, `package.json`의 `packageManager`(npm·pnpm) 또는 `mise.toml`로 버전을 지정하면 해당 디렉터리에서 `mise install`을 실행하세요. [전역 기본값](home/dot_config/mise/config.toml) · [프로젝트별 도구와 수동 설정](docs/manual-setup.md)
 - 에이전트 설정은 Codex CLI와 Claude Code를 설치한 뒤 dotagents의 `managed` 방식으로 연결합니다. [Claude Code 설치](https://code.claude.com/docs/en/setup) · [dotagents 설치](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md#managed-설치)
 

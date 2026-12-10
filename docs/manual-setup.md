@@ -8,6 +8,13 @@
 - **iOS·컨테이너·Python** — iOS 빌드는 전체 Xcode와 시뮬레이터, Compose는 실행 중인 Docker 엔진이 필요합니다. `uv.lock`을 쓰는 프로젝트에서는 `uv sync --locked`로 설치합니다. 추가 SDK·CLI는 프로젝트 README와 CI를 따르세요.
 - **에이전트** — dotagents의 기존 `legacy` 설치에서 전환할 때는 Claude 설정과 사용자 정의 Codex 훅을 먼저 백업합니다. 설치 후 dotagents에서 `make doctor`, Codex에서 `/hooks`로 연결을 확인하세요. [dotagents 이행 절차](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/designs/install-layouts.md#이행과-제거)
 
+## XDG_CONFIG_HOME을 바꾼 경우
+
+devsetup은 `~/.config/git/ignore`와 `~/.config/ghostty/config.ghostty`를 관리합니다. `doctor`는 이 두 파일이 저장소와 일치하는지 확인합니다. 다른 설정 경로를 쓰는 기기에서는 다음과 같이 적용 결과를 확인하세요.
+
+- Git은 기본적으로 `$XDG_CONFIG_HOME/git/ignore`를 읽습니다. `git config --path --get core.excludesFile`에 경로가 나오면 그 파일을 사용합니다. 활성 파일에 필요한 규칙을 추가한 뒤 Git 저장소에서 `git check-ignore -v -- mise.local.toml`로 적용된 규칙의 출처를 확인하세요. [Git ignore 파일 위치](https://git-scm.com/docs/gitignore)
+- Ghostty는 `$XDG_CONFIG_HOME/ghostty/config.ghostty`를 읽은 뒤 macOS 전용 설정을 읽습니다. 원하는 항목을 활성 파일에 반영하고 `ghostty +show-config`에서 적용된 값을 확인하세요. [Ghostty 설정 위치](https://ghostty.org/docs/config)
+
 ## 앱 설정 복원
 
 | 대상 | 복원 방법 |
