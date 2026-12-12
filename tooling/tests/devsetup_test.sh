@@ -430,6 +430,80 @@ echo 'scenario: files protected by a lock or ACL can be skipped without leaving 
   [[ -z "$output" ]] || fail 'skip left a backup for a protected file'
 )
 
+echo 'scenario: edits, interrupts and directory swaps during a copy stop the next write'
+mkdir "$TEST_ROOT/apply-bin"
+cat > "$TEST_ROOT/apply-bin/cp" <<'STUB'
+#!/bin/sh
+set -eu
+/bin/cp "$@"
+case "${3:-$2}" in
+  */.pending.*/files/.zprofile)
+    # Only intervene on the accepted overwrite, after the conflict probe.
+    marker="$DEVSETUP_HOME/first-copy"
+    if [ ! -e "$marker" ]; then touch "$marker"; exit 0; fi
+    case "$DEVSETUP_TEST_RACE" in
+      edit) echo saved > "$DEVSETUP_HOME/.zprofile" ;;
+      interrupt) kill -TERM "$PPID" ;;
+    esac ;;
+  .devsetup-keybindings.*/seed)
+    if [ "$DEVSETUP_TEST_RACE" = seed ]; then
+      parent="$DEVSETUP_HOME/Library/Application Support/Code/User"
+      mv "$parent" "$DEVSETUP_HOME/moved-user"
+      mkdir "$parent"
+    fi ;;
+esac
+STUB
+chmod +x "$TEST_ROOT/apply-bin/cp"
+for race in edit interrupt seed; do
+  home="$TEST_ROOT/copy-$race"
+  mkdir "$home"
+  echo original > "$home/.tmux.conf"
+  [[ "$race" == seed ]] || echo original > "$home/.zprofile"
+  code=0
+  printf 'all-overwrite\n' | env PATH="$TEST_ROOT/apply-bin:$clean_path" DEVSETUP_TEST_RACE="$race" DEVSETUP_HOME="$home" \
+    XDG_STATE_HOME="$home/.local/state" CHEZMOI_BIN="$real_chezmoi" "$devsetup" apply > "$TEST_ROOT/apply.out" 2>&1 || code=$?
+  [[ "$code" -ne 0 && ! -e "$home/$keybindings" ]] || fail "apply continued after $race"
+  case "$race" in
+    edit) [[ "$(cat "$home/.zprofile")" == saved ]] || fail 'apply erased an edit during backup' ;;
+    interrupt) [[ "$code" == 143 && "$(cat "$home/.zprofile")" == original ]] || fail 'apply wrote after TERM' ;;
+    seed) [[ -d "$home/moved-user" && ! -e "$home/moved-user/keybindings.json" ]] || fail 'apply seeded a moved directory' ;;
+  esac
+  [[ -z "$(find "$home/.local/state" -name .zprofile)" ]] || fail "apply kept an unused snapshot after $race"
+  run_home restore > /dev/null
+  [[ "$(cat "$home/.tmux.conf")" == original ]] || fail "apply lost the earlier overwrite after $race"
+done
+
+echo 'scenario: TERM ends a blocked conflict prompt and publishes earlier changes'
+(
+  home="$TEST_ROOT/prompt-interrupt"
+  mkdir "$home"
+  echo original > "$home/.tmux.conf"
+  echo profile > "$home/.zprofile"
+  mkfifo "$TEST_ROOT/answers"
+  exec 7<>"$TEST_ROOT/answers"
+  env PATH="$clean_path" DEVSETUP_HOME="$home" CHEZMOI_BIN="$real_chezmoi" \
+    "$devsetup" apply <&7 7>&- > "$TEST_ROOT/prompt.out" 2>&1 &
+  writer=$!
+  printf 'overwrite\n' >&7
+  for ((attempt=0; attempt<200; attempt++)); do
+    grep -Fq '.zprofile differs' "$TEST_ROOT/prompt.out" && break
+    sleep 0.05
+  done
+  kill -TERM "$writer"
+  # Keep the input open. A trap that resumes read would otherwise see EOF.
+  for ((attempt=0; attempt<100; attempt++)); do
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.05
+  done
+  exec 7>&-
+  code=0
+  wait "$writer" || code=$?
+  [[ "$attempt" -lt 100 && "$code" == 143 ]] || fail 'TERM did not interrupt the pending read'
+  [[ "$(cat "$home/.zprofile")" == profile ]] || fail 'apply wrote after the interrupted prompt'
+  run_home restore > /dev/null
+  [[ "$(cat "$home/.tmux.conf")" == original ]] || fail 'lost the earlier overwrite on TERM'
+)
+
 echo 'scenario: an apply error after writing still preserves the original'
 home="$TEST_ROOT/write-error"
 mkdir "$home"

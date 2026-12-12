@@ -217,10 +217,19 @@ run_chezmoi() {
   fi
 }
 
+# cp -p also copies the Locked flag and ACLs. Only relax the disposable copy.
+discard_copy() {
+  if ! rm -f "$1" 2>/dev/null; then
+    chflags -h nouchg,nouappnd "$1" || return 1
+    chmod -hN "$1" || return 1
+    rm -f "$1" || return 1
+  fi
+}
+
 # Save the file immediately before each possible write. After a conflict the
 # caller may wait for an answer while an editor changes this or a later file.
 apply_one() {
-  local target="$1" path="$2" option="$3" kind=new mode=- saved='' code=0 error changed=0
+  local target="$1" path="$2" option="$3" kind=new mode=- saved='' code=0 error changed=0 before=absent
   conflict=0
   ( check_parents "$destination" "$path" ) || return 1
   if [[ ! -d "${target%/*}" ]]; then
@@ -240,11 +249,12 @@ apply_one() {
     fi
     saved="$staging/files/$path"
     mkdir -p "$(dirname "$saved")" || return 1
+    before="$(target_state "$target")" || return 1
     cp -Pp "$target" "$saved" || return 1
     if [[ -L "$saved" ]]; then
-      kind=link
+      kind='link'
     else
-      kind=file
+      kind='file'
       mode="$(stat -f '%Lp' "$saved")" || return 1
     fi
   elif [[ -e "$target" ]]; then
@@ -252,15 +262,18 @@ apply_one() {
     return 1
   fi
 
+  # A save or directory swap while copying invalidates the snapshot.
+  if ! ( check_parents "$destination" "$path" ) ||
+      [[ "$(target_state "$target")" != "$before" || "$interrupted" -ne 0 ]]; then
+    [[ -z "$saved" ]] || discard_copy "$saved" || return 1
+    [[ "$interrupted" -eq 0 ]] || return "$interrupted"
+    echo "error: $path changed during apply; review it before retrying" >&2
+    return 1
+  fi
   error="$(chezmoi_cli apply --recursive=false "$option" -- "$target" 2>&1)" || code=$?
   if [[ -n "$saved" ]]; then
     if matches_backup "$kind" "$mode" "$saved" "$target"; then
-      # cp -p also copies the Locked flag and ACLs. Only relax the disposable copy.
-      if ! rm -f "$saved" 2>/dev/null; then
-        chflags -h nouchg,nouappnd "$saved" || return 1
-        chmod -hN "$saved" || return 1
-        rm -f "$saved" || return 1
-      fi
+      discard_copy "$saved" || return 1
     else
       # Even a failed apply can have written the target before reporting an error.
       changed=1
@@ -294,6 +307,7 @@ apply_targets() {
     apply_one "$target" "$path" --error-on-conflict || return $?
     [[ "$conflict" -eq 1 ]] || continue
     while :; do
+      [[ "$interrupted" -eq 0 ]] || return "$interrupted"
       answer="$bulk"
       if [[ -z "$answer" ]]; then
         printf '%s differs (diff/overwrite/all-overwrite/skip/Skip-conflicts/quit)? ' "$path" >&2
@@ -335,6 +349,8 @@ seed_vscode_keybindings() {
     temp="$(mktemp -d .devsetup-keybindings.XXXXXX)" || exit 1
     trap 'rm -f "$temp/seed"; rmdir "$temp"' EXIT
     cp "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/keybindings.json" "$temp/seed" || exit 1
+    check_parents "$destination" "$VSCODE_KEYBINDINGS"
+    [[ . -ef "$parent" ]] || fail "VS Code settings directory changed during apply: $parent"
     if /bin/link "$temp/seed" "$name" 2>/dev/null; then
       echo yes
     elif [[ ! -e "$name" && ! -L "$name" ]]; then
@@ -402,9 +418,10 @@ cmd_apply() {
   fi
   # An interrupt at a later conflict prompt can follow successful writes.
   # Allow the foreground chezmoi to exit, then finish the undo manifest.
-  trap 'interrupted=130' INT
-  trap 'interrupted=143' TERM
-  trap 'interrupted=129' HUP
+  # Bash 3.2 can resume a pending read after a trap. Give it EOF.
+  trap 'interrupted=130; exec </dev/null' INT
+  trap 'interrupted=143; exec </dev/null' TERM
+  trap 'interrupted=129; exec </dev/null' HUP
   run_chezmoi apply || result=$?
   if [[ "$result" -eq 0 && "$interrupted" -eq 0 ]]; then
     seed_vscode_keybindings || result=$?
@@ -455,7 +472,7 @@ check_parents() {
   while [[ "$path" == */* ]]; do
     path="${path%/*}"
     parent="$root/$path"
-    [[ ! -L "$parent" && ( ! -e "$parent" || -d "$parent" ) ]] || fail "unsafe parent in restore: $parent"
+    [[ ! -L "$parent" && ( ! -e "$parent" || -d "$parent" ) ]] || fail "unsafe parent directory: $parent"
   done
 }
 
@@ -505,7 +522,7 @@ restore_metadata_digest() {
 
 # Detect both an editor replacing a file and an in-place save while copying.
 # macOS stat defaults to lstat, including for dangling links.
-restore_target_state() {
+target_state() {
   if [[ -L "$1" || -f "$1" ]]; then
     stat -f '%d:%i:%z:%Fm:%Fc' "$1"
   elif [[ ! -e "$1" ]]; then
@@ -524,7 +541,7 @@ restore_entry() (
   trap 'rm -f "$tempdir/entry"; rmdir "$tempdir"' EXIT
   cp -Pp "$backup_dir/files/$path" "$tempdir/entry" || fail "could not restore $path"
   check_parents "$destination" "$path"
-  if [[ ! . -ef "$parent" || "$(restore_target_state "$name")" != "$before" ]]; then
+  if [[ ! . -ef "$parent" || "$(target_state "$name")" != "$before" ]]; then
     fail "$path changed during restore; review it before retrying"
   fi
   if [[ "$before" == absent ]]; then
@@ -584,7 +601,7 @@ cmd_restore() {
         fi
         # Older manifests do not record what apply wrote. Save anything the
         # restore will replace, including a link whose destination is missing.
-        before="$(restore_target_state "$target")" || fail "cannot inspect $path before restoring"
+        before="$(target_state "$target")" || fail "cannot inspect $path before restoring"
         if [[ "$before" != absent ]]; then
           if [[ -z "$recovery" ]]; then
             recovery="$(mktemp -d "$state_root/before-restore.XXXXXX")"
