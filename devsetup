@@ -222,6 +222,17 @@ run_chezmoi() {
   fi
 }
 
+# Inherited ACLs can grant access even when mktemp creates mode 0700.
+private_snapshot_dir() {
+  local dir
+  dir="$(mktemp -d "$1")" || return 1
+  if ! chmod -hN "$dir"; then
+    rmdir "$dir"
+    return 1
+  fi
+  printf '%s\n' "$dir"
+}
+
 # cp -p also copies the Locked flag and ACLs. Only relax the disposable copy.
 discard_copy() {
   if ! rm -f "$1" 2>/dev/null; then
@@ -250,7 +261,7 @@ apply_one() {
   elif [[ -L "$target" || -f "$target" ]]; then
     if [[ -z "$staging" ]]; then
       ( umask 077; mkdir -p "$backups_root" ) || return 1
-      staging="$(mktemp -d "$backups_root/.pending.XXXXXX")" || return 1
+      staging="$(private_snapshot_dir "$backups_root/.pending.XXXXXX")" || return 1
     fi
     saved="$staging/files/$path"
     mkdir -p "$(dirname "$saved")" || return 1
@@ -628,7 +639,7 @@ cmd_restore() {
         before="$(target_state "$target")" || fail "cannot inspect $path before restoring"
         if [[ "$before" != absent ]]; then
           if [[ -z "$recovery" ]]; then
-            recovery="$(mktemp -d "$state_root/before-restore.XXXXXX")"
+            recovery="$(private_snapshot_dir "$state_root/before-restore.XXXXXX")"
             echo "Pre-restore files: $recovery"
           fi
           check_parents "$recovery" "$path"

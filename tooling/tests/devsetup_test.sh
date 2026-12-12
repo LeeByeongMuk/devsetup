@@ -613,6 +613,8 @@ if run_home restore > "$TEST_ROOT/restore.out" 2>&1; then fail 'restore accepted
 
 echo 'scenario: two destination homes can safely share XDG_STATE_HOME'
 test_state_home="$TEST_ROOT/shared-state"
+mkdir "$test_state_home"
+chmod +a 'everyone allow read,readattr,search,file_inherit,directory_inherit' "$test_state_home"
 for label in alpha beta; do
   home="$TEST_ROOT/$label"
   mkdir "$home"
@@ -629,6 +631,9 @@ for label in alpha beta; do
   run_home restore > /dev/null
   [[ "$(cat "$home/.zshrc")" == "$label original" ]] || fail 'restore used a backup from another destination'
 done
+permissions="$(find "$test_state_home" \( -path '*/backups/*' -o -name 'before-restore.*' -o -name .zshrc \) -exec ls -bden {} +)"
+[[ -n "$permissions" && "$permissions" != *'inherited allow'* ]] || fail 'a shared ACL exposed a private snapshot'
+[[ "$(ls -bden "$test_state_home")" == *file_inherit* ]] || fail 'apply changed the shared state ACL'
 unset test_state_home
 
 echo 'scenario: default restore selects the latest completed backup across time zones'
