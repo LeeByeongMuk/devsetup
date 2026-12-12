@@ -20,6 +20,17 @@ devsetup은 `~/.config/git/ignore`와 `~/.config/ghostty/config.ghostty`를 관�
 
 ## 앱 설정 복원
 
+### VS Code
+
+`./devsetup packages install apps`를 마친 뒤 `./devsetup packages check apps`로 누락된 확장을 확인하세요. Cursor나 VSCodium이 먼저 설치된 경우 [Homebrew가 읽은 확장 목록](https://github.com/Homebrew/brew/blob/main/Library/Homebrew/bundle/extensions/vscode_extension.rb)이 다른 편집기의 목록일 수 있습니다. `code --list-extensions`에서 [선택 앱 목록](../Brewfile.apps)의 확장이 빠졌다면 설치 명령을 다시 실행하세요.
+
+명령 팔레트(`⇧⌘P`)에서 한국어와 파일 아이콘을 선택할 수 있습니다.
+
+- [Configure Display Language](https://code.visualstudio.com/docs/configure/locales)에서 한국어를 선택한 뒤 VS Code를 다시 시작합니다.
+- [Preferences: File Icon Theme](https://code.visualstudio.com/docs/configure/themes#_file-icon-themes)에서 `vscode-icons`를 선택합니다.
+
+### 그 밖의 설정
+
 | 대상 | 복원 방법 |
 | --- | --- |
 | Ghostty·Herdr | Ghostty 테마가 예상과 다르면 macOS 전용 설정이 공통 설정을 덮는지 확인하고 `ghostty +validate-config`를 실행하세요. Herdr의 확대율·최소 대비·소리는 앱에서 설정합니다. [공통 설정](../home/dot_config/ghostty/config.ghostty) · [Ghostty 설정 위치](https://ghostty.org/docs/config) |

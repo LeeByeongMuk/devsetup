@@ -4,6 +4,8 @@ Apple Silicon Mac에 기본 개발 도구를 설치하고 zsh, tmux, Ghostty, Gi
 
 ## 빠른 시작
 
+[Homebrew의 공식 지원 기준](https://docs.brew.sh/Installation#macos-requirements)은 Apple Silicon Mac에서 macOS 15(Sequoia) 이상입니다.
+
 Git으로 저장소를 복제하세요. 비공개 저장소라면 먼저 접근 권한이 있는 GitHub 계정으로 HTTPS 인증을 설정하세요. macOS가 Command Line Tools 설치를 요청하면 설치를 마친 뒤 다시 실행하세요.
 
 ```sh
