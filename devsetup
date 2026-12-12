@@ -2,8 +2,9 @@
 # Restore a development environment on an Apple Silicon Mac.
 # Runs on the bash 3.2 that macOS ships. See `./devsetup help`.
 set -euo pipefail
+unset CDPATH
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
 HOMEBREW_INSTALL_URL='https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh'
 CLEAN_PATH='/usr/bin:/bin:/usr/sbin:/sbin'
 VSCODE_KEYBINDINGS='Library/Application Support/Code/User/keybindings.json'
@@ -150,10 +151,12 @@ cmd_packages() {
 
 # Scope both chezmoi's history and undo snapshots to one physical home.
 setup_paths() {
-  destination="${DEVSETUP_HOME:-$HOME}"
-  [[ "$destination" == /* && -d "$destination" ]] || fail "home directory must be an existing absolute path: $destination"
-  # The Bash 3.2 builtin retains caller casing on case-insensitive volumes.
-  destination="$(cd "$destination" && /bin/pwd -P)"
+  local requested="${DEVSETUP_HOME:-$HOME}"
+  [[ "$requested" == /* && -d "$requested" ]] || fail "home directory must be an existing absolute path: $requested"
+  # Resolve links before .. and normalize casing on case-insensitive volumes.
+  destination="$(cd -P -- "$requested" && /bin/pwd -P)"
+  # Command substitution strips trailing newlines, which can name another home.
+  [[ "$destination" -ef "$requested" ]] || fail "could not safely resolve the home directory"
   local state_base="${XDG_STATE_HOME:-$destination/.local/state}" home_id
   [[ "$state_base" == /* ]] || fail "XDG_STATE_HOME must be absolute"
   home_id="$(printf '%s' "$destination" | shasum -a 256 | cut -d' ' -f1)"

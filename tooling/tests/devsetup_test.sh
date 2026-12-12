@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+unset CDPATH
+SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
 TEST_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/devsetup-cli-test.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
@@ -213,6 +214,24 @@ if env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$TEST_ROOT/s
   fail 'status passed without chezmoi'
 fi
 grep -q 'packages install' "$TEST_ROOT/error" || fail 'a missing chezmoi does not point to packages install'
+
+echo 'scenario: relative invocation and home aliases resolve to the requested directories'
+mkdir -p "$TEST_ROOT/physical/inner" "$TEST_ROOT/logical" "$TEST_ROOT/other/checkout"
+ln -s ../physical/inner "$TEST_ROOT/logical/link"
+ln -s "$REPO_ROOT" "$TEST_ROOT/checkout"
+(
+  cd "$TEST_ROOT"
+  env CDPATH="$TEST_ROOT/other" DEVSETUP_HOME="$TEST_ROOT/logical/link/.." \
+    CHEZMOI_BIN="$stub_chezmoi" XDG_STATE_HOME="$TEST_ROOT/stub-state" checkout/devsetup diff
+)
+has_argument "$TEST_ROOT/physical" || fail 'a symlink followed by .. selected the wrong home'
+has_argument "$REPO_ROOT" || fail 'CDPATH changed the checkout directory'
+mkdir "$TEST_ROOT/physical"$'\n'
+if env DEVSETUP_HOME="$TEST_ROOT/physical"$'\n' CHEZMOI_BIN="$stub_chezmoi" \
+    "$devsetup" status > /dev/null 2> "$TEST_ROOT/error"; then
+  fail 'a trailing newline selected the adjacent home'
+fi
+grep -Fq 'safely resolve' "$TEST_ROOT/error" || fail 'an ambiguous home had no diagnostic'
 
 [[ -n "$real_chezmoi" ]] || real_chezmoi="$(command -v chezmoi || true)"
 if [[ -z "$real_chezmoi" ]]; then

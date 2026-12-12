@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+unset CDPATH
+SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
 fail() { echo "test failed: $*" >&2; exit 1; }
 scan="$REPO_ROOT/tooling/scripts/scan-sensitive.sh"
@@ -34,6 +35,15 @@ echo 'scenario: ordinary text, placeholders and the home/ source directory pass'
   printf '%s\n' 'Tools: node@lts, pnpm@10.32.1, npm:prettier@3.2.1, task-workflow-configuration-guide.'
 } > "$root/docs/clean.md"
 "$scan" "$root" > /dev/null || fail 'a clean tree was rejected'
+
+echo 'scenario: CDPATH cannot redirect a relative scan to a clean directory'
+mkdir -p "$TEST_ROOT/other/tree"
+touch "$root/.env"
+if (cd "$TEST_ROOT" && CDPATH="$TEST_ROOT/other" "$scan" tree) > "$TEST_ROOT/out" 2>&1; then
+  fail 'CDPATH hid a sensitive file'
+fi
+grep -Fqx '  .env' "$TEST_ROOT/out" || fail 'the relative scan missed the intended tree'
+rm "$root/.env"
 
 expect_hit() {
   local name="$1" value="$2"

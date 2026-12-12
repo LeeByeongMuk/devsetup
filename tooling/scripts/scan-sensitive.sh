@@ -6,10 +6,12 @@
 set +x
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-root="${1:-$SCRIPT_DIR/../..}"
-[[ -d "$root" ]] || { echo "error: not a directory: $root" >&2; exit 2; }
-root="$(cd "$root" && pwd -P)"
+unset CDPATH
+SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
+requested="${1:-$SCRIPT_DIR/../..}"
+[[ -d "$requested" ]] || { echo "error: not a directory: $requested" >&2; exit 2; }
+root="$(cd -P -- "$requested" && /bin/pwd -P)" || exit 2
+[[ "$root" -ef "$requested" ]] || { echo 'error: could not safely resolve scan directory' >&2; exit 2; }
 command -v rg >/dev/null 2>&1 || { echo "error: ripgrep (rg) is required; run ./devsetup packages install" >&2; exit 2; }
 
 failures=0
