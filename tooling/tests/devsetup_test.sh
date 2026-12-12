@@ -10,7 +10,7 @@ devsetup="$REPO_ROOT/devsetup"
 bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
-unset CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER ZDOTDIR
+unset BASH_ENV CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER ZDOTDIR
 for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
 export HOME="$TEST_ROOT/caller-home"
 mkdir "$HOME"

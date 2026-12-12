@@ -41,7 +41,7 @@ expect() {
   [[ "$got" == "$want" ]] || fail "$tool in $directory: expected '$want', got '$got'"
 }
 
-echo "scenario: a directory that declares nothing gets the LTS defaults ($("$mise_bin" --version | cut -d' ' -f1))"
+echo 'scenario: a directory that declares nothing gets the LTS defaults'
 expect node plain "lts $home/.config/mise/config.toml"
 expect java plain "lts $home/.config/mise/config.toml"
 

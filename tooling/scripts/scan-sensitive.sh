@@ -2,6 +2,8 @@
 # Report files holding values this repository must not publish.
 # Usage: scan-sensitive.sh [DIRECTORY]   (default: this repository)
 # Only file names are printed; a matched value never is.
+# Inherited xtrace would print the matches captured by search_except.
+set +x
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"

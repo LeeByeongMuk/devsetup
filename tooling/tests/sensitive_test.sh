@@ -12,6 +12,7 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 
 # Hooks can export an absolute index or Git directory. Even git -C would
 # write fixture entries there. Isolate fixture commands and the scanner.
+unset BASH_ENV
 for inherited in ${!GIT_@}; do unset "$inherited"; done
 export HOME="$TEST_ROOT/home" XDG_CONFIG_HOME="$TEST_ROOT/xdg" GIT_CONFIG_NOSYSTEM=1
 mkdir "$HOME" "$XDG_CONFIG_HOME"
@@ -36,8 +37,9 @@ echo 'scenario: ordinary text, placeholders and the home/ source directory pass'
 
 expect_hit() {
   local name="$1" value="$2"
+  shift 2
   printf '%s\n' "$value" > "$root/docs/fixture.txt"
-  if "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then
+  if "$@" "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then
     fail "$name was not detected"
   fi
   grep -Fq 'docs/fixture.txt' "$TEST_ROOT/out" || fail "$name: the file was not named"
@@ -50,6 +52,7 @@ expect_hit 'a home path' "cd ${users_dir}/someone/project"
 expect_hit 'a home path in a URL' "file://${users_dir}/someone/notes.txt"
 expect_hit 'a Linux home path' "export WORK=/ho""me/someone/work"
 expect_hit 'a mail address' "contact some.person${at}example.org"
+expect_hit 'a mail address under inherited tracing' "some.person${at}example.org" env SHELLOPTS=xtrace
 expect_hit 'an address with a port' "http${colon}//build.example.org${colon}8080/job"
 expect_hit 'a GitHub token' "token gh""p_$(printf 'a%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24)"
 expect_hit 'an API key' "key s""k-$(printf 'b%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24)"
