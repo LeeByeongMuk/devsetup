@@ -783,6 +783,19 @@ for defect in empty truncated extra-tab duplicate invalid-mode changed-mode link
   if grep -q '^Pre-restore files:' "$TEST_ROOT/restore.out"; then fail "recovery started before rejecting $defect"; fi
 done
 
+echo 'scenario: legacy paths can start with a dash or an AppleDouble prefix'
+mkdir -p "$legacy_dir/files/-folder" "$home/-folder"
+echo original > "$legacy_dir/files/-folder/._settings"
+chmod 600 "$legacy_dir/files/-folder/._settings"
+chmod +a 'everyone allow readattr' "$legacy_dir/files/-folder/._settings"
+echo current > "$home/-folder/._settings"
+printf 'file\t600\t-folder/._settings\n' > "$legacy_dir/manifest.tsv"
+output="$(run_home restore "$legacy_name")"
+recovery="$(sed -n 's/^Pre-restore files: //p' <<< "$output")"
+[[ "$(cat "$recovery/-folder/._settings")" == current ]] || fail 'restore missed a dash-prefixed recovery path'
+[[ "$(cat "$home/-folder/._settings")" == original ]] || fail 'restore skipped the AppleDouble name'
+[[ "$(ls -bden "$home/-folder/._settings")" == *'allow readattr'* ]] || fail 'restore lost the AppleDouble name ACL'
+
 echo 'scenario: a file edited after apply is not replaced without an answer'
 home="$TEST_ROOT/empty home"
 cp "$TEST_ROOT/custom-keybindings" "$home/$keybindings"

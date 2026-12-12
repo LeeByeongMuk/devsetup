@@ -250,7 +250,8 @@ copy_home_entry() {
   local source="$1" copy="$2" original copied
   shift 2
   original="$(file_acl "$source")" || return 1
-  if [[ -n "$original" ]]; then
+  # macOS tar treats ._ names as AppleDouble metadata and skips the file.
+  if [[ -n "$original" && "${source##*/}" != ._* ]]; then
     /usr/bin/tar --mac-metadata --no-acls --no-recursion -cf - -C "${source%/*}" -- "./${source##*/}" |
       /usr/bin/tar --mac-metadata --no-acls --numeric-owner --same-owner -xpf - -C "${copy%/*}" "$@" || return 1
   else
@@ -669,7 +670,7 @@ cmd_restore() {
           fi
           check_parents "$recovery" "$path"
           [[ ! -e "$recovery/$path" && ! -L "$recovery/$path" ]] || fail "duplicate recovery path: $path"
-          mkdir -p "$recovery/$(dirname "$path")"
+          mkdir -p "$(dirname "$recovery/$path")"
           copy_home_entry "$target" "$recovery/$path" || fail "could not preserve $path before restoring"
         fi
         restore_entry "$path" "$before"
