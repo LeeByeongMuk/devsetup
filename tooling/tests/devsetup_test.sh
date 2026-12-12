@@ -269,6 +269,19 @@ done
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail '.zshrc differs from its source'
 cmp -s "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/keybindings.json" "$home/$keybindings" \
   || fail 'a fresh home did not get the VS Code keybinding seed'
+if command -v jq >/dev/null 2>&1; then
+  # Check only the seed in a new home. Existing shortcuts may be JSONC.
+  # VS Code evaluates competing shortcuts from the bottom of the file.
+  jq -es '
+    length == 1 and (.[0] |
+      type == "array" and
+      all(.[]; (.key | type == "string") and (.command | type == "string")) and
+      ([.[] | select(.key == "shift+enter" and .when == "terminalFocus")] | last |
+        .command == "workbench.action.terminal.sendSequence" and .args.text == "\u001b\r"))
+  ' "$home/$keybindings" >/dev/null || fail 'invalid Shift+Enter shortcut for the VS Code terminal'
+else
+  echo 'skip: VS Code shortcut semantics (jq is not installed)'
+fi
 # Only home/ is the source: nothing else from the checkout may land in a home.
 [[ "$(ls -A "$home" | LC_ALL=C sort | tr '\n' ' ')" == '.config .local .tmux.conf .zprofile .zshrc Library ' ]] \
   || fail "apply wrote entries beyond the managed home files: $(ls -A "$home" | tr '\n' ' ')"
