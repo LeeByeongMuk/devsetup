@@ -20,13 +20,15 @@ file_list="$scratch/paths"
 add_link() {
   local link="$1" copy="$scratch/links/${1#"$root/"}"
   mkdir -p "${copy%/*}"
-  readlink "$link" > "$copy"
+  readlink -n "$link" > "$copy"
   scan_paths+=("$copy")
 }
 
 # Git's index includes tracked files even if a later ignore rule matches them.
 # Keep ignored, untracked machine settings out of the content scan.
 scan_paths=("$root")
+staged_paths=()
+staged_blobs=()
 if [[ "$(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]]; then
   git -C "$root" ls-files --cached --others --exclude-standard -z -- . > "$file_list"
   scan_paths=()
@@ -40,6 +42,22 @@ if [[ "$(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]]
     else
       scan_paths+=("$file")
     fi
+  done < "$file_list"
+
+  # A partial commit can publish different bytes, a removed working file or
+  # the old target of a link. Compare raw bytes, without applying Git filters.
+  git -C "$root" diff --cached --relative --raw --no-abbrev --no-renames --diff-filter=AMT -z -- . > "$file_list"
+  while IFS=' ' read -r -d '' _ mode _ blob _ && IFS= read -r -d '' path; do
+    [[ "$mode" != 160000 ]] || continue # submodule, not a blob
+    file="$root/$path"
+    if [[ -L "$file" ]]; then file="$scratch/links/$path"; fi
+    if [[ -f "$file" && ! -L "$file" ]] &&
+       [[ "$(cd "${file%/*}" && pwd -P)" == "${file%/*}" ]] &&
+       [[ "$(git -C "$root" hash-object --no-filters -- "$file")" == "$blob" ]]; then
+      continue
+    fi
+    staged_paths+=("[staged] ./$path")
+    staged_blobs+=("$blob")
   done < "$file_list"
 else
   find "$root" -name .git -prune -o -type l -print0 > "$file_list"
@@ -57,35 +75,62 @@ report() {
   failures=$((failures + 1))
 }
 
-# Files that match, skipping Git internals but not other hidden files. In a
-# linked worktree .git is a file that names the main checkout's path.
+# Git already selected the paths above. In unpacked trees, .ignore and
+# .rgignore must not hide files. Skip .git even when it is a worktree pointer.
 # rg exits 1 when nothing matches; any higher status is a real failure.
-search() {
+search_tree() {
   local start status
   for ((start=0; start<${#scan_paths[@]}; start+=128)); do
     status=0
-    rg --no-config --text --files-with-matches --hidden --glob '!.git' "$@" -- "${scan_paths[@]:start:128}" || status=$?
+    rg --no-config --no-ignore --text --files-with-matches --hidden --glob '!.git' "$@" -- "${scan_paths[@]:start:128}" || status=$?
     [[ "$status" -le 1 ]] || { echo "error: the scan could not run" >&2; exit 2; }
   done
+}
+
+# Stream staged blobs, including link text. Drain the pipeline so a real
+# read error cannot look like a successful match or an empty result.
+search_index() {
+  local allowed="$1" i
+  local -a status
+  shift
+  for ((i=0; i<${#staged_paths[@]}; i++)); do
+    if git -C "$root" cat-file blob "${staged_blobs[i]}" |
+       rg --no-config --text --only-matching --no-filename --no-line-number "$@" |
+       grep -Ev -- "$allowed" >/dev/null; then
+      printf '%s\n' "${staged_paths[i]}"
+    else
+      status=("${PIPESTATUS[@]}")
+      [[ "${status[0]}" -eq 0 && "${status[1]}" -le 1 && "${status[2]}" -le 1 ]] ||
+        { echo "error: the index scan could not run" >&2; exit 2; }
+    fi
+  done
+}
+
+search() {
+  search_tree "$@"
+  search_index '^$' "$@"
 }
 
 # Files with a match that the allowed pattern does not explain.
 search_except() {
   local pattern="$1" allowed="$2" file matches
-  search --null --regexp "$pattern" > "$file_list" || exit 2
+  search_tree --null --regexp "$pattern" > "$file_list" || exit 2
   while IFS= read -r -d '' file; do
     matches="$(rg --no-config --text --only-matching --no-filename --no-line-number --regexp "$pattern" -- "$file")" || exit 2
     if grep -Evq -- "$allowed" <<< "$matches"; then
       printf '%s\n' "$file"
     fi
   done < "$file_list"
-  return 0
+  search_index "$allowed" --regexp "$pattern"
 }
 
 # Check even ignored files. Keep the sample exceptions as narrow as .gitignore.
 sensitive_names() {
-  local file name
-  find "$root" -name .git -prune -o \( -type f -o -type l \) -print0 |
+  local file name i
+  {
+    find "$root" -name .git -prune -o \( -type f -o -type l \) -print0 || exit 2
+    for ((i=0; i<${#staged_paths[@]}; i++)); do printf '%s\0' "${staged_paths[i]}"; done
+  } |
   while IFS= read -r -d '' file; do
     name="${file##*/}"
     name="${name#private_}"

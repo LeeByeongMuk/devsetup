@@ -62,7 +62,7 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파�
 
 ## 저장소 변경 검증
 
-`make check`는 셸 문법, 패키지 목록 형식, 민감 정보 패턴과 회귀 테스트를 검사합니다. Git이 무시하는 로컬 파일도 `.env.local`이나 개인 키처럼 민감한 파일명이면 검사에 걸리므로 체크아웃 밖에 보관하세요.
+`make check`는 셸 문법, 패키지 목록 형식, 민감 정보 패턴과 회귀 테스트를 검사합니다. 민감 정보 검사에는 기본 CLI에 포함된 ripgrep(`rg`)이 필요합니다. 작업 트리에서 수정하거나 지웠어도 Git에 스테이징한 내용은 검사하며, 해당 경로에는 `[staged]`를 표시합니다. Git이 무시하는 로컬 파일도 `.env.local`이나 개인 키처럼 민감한 파일명이면 검사에 걸리므로 체크아웃 밖에 보관하세요.
 
 로컬에서 도구가 빠져 건너뛴 테스트는 출력에 표시됩니다. Apple Silicon Mac에서 기본 CLI와 Ghostty를 설치한 뒤 `DEVSETUP_REQUIRE_ALL_TESTS=1 make check`를 실행하면 건너뛴 테스트도 실패로 처리합니다. GitHub Actions는 이 검사에 이어 빈 임시 홈에서 `./devsetup install`로 Node·pnpm·JDK를 설치하고 `./devsetup doctor`를 다시 실행합니다. [CI 설정](.github/workflows/check.yml)
 

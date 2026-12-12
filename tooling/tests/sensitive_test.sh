@@ -10,6 +10,12 @@ command -v rg >/dev/null 2>&1 || { echo 'skip: sensitive value scenarios (ripgre
 TEST_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/devsetup-sensitive-test.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
+# Hooks can export an absolute index or Git directory. Even git -C would
+# write fixture entries there. Isolate fixture commands and the scanner.
+for inherited in ${!GIT_@}; do unset "$inherited"; done
+export HOME="$TEST_ROOT/home" XDG_CONFIG_HOME="$TEST_ROOT/xdg" GIT_CONFIG_NOSYSTEM=1
+mkdir "$HOME" "$XDG_CONFIG_HOME"
+
 root="$TEST_ROOT/tree"
 mkdir -p "$root/docs" "$root/home"
 
@@ -62,6 +68,13 @@ grep -Fqx '  docs/binary' "$TEST_ROOT/out" || fail 'the binary file was not name
 ! grep -Fq 'some.person' "$TEST_ROOT/out" || fail 'the binary file contents were printed'
 rm "$root/docs/binary"
 
+echo 'scenario: ripgrep ignore files do not hide values in an unpacked tree'
+for ignore in .ignore .rgignore; do
+  printf '%s\n' 'docs/fixture.txt' > "$root/$ignore"
+  expect_hit "$ignore rule" "contact some.person${at}example.org"
+  rm "$root/$ignore"
+done
+
 echo 'scenario: a file name that usually holds secrets is reported'
 mkdir -p "$root/home/private_dot_aws" "$root/home/dot_aws" "$root/.aws"
 sensitive_paths=(
@@ -103,6 +116,7 @@ printf 'contact=some.person%sexample.org\n' "$at" > "$tracked"
 git -C "$root" add -f -- "$tracked"
 if "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then fail 'a tracked but ignored file was skipped'; fi
 grep -Fq '.vscode/settings with spaces.json' "$TEST_ROOT/out" || fail 'the tracked file was not named'
+git -C "$root" rm -q --cached -- "$tracked"
 rm "$tracked"
 
 echo 'scenario: link text is scanned without opening its target'
@@ -113,7 +127,27 @@ grep -Fqx '  home/link' "$TEST_ROOT/out" || fail 'the link was not named'
 ! grep -Fq "${users_dir}/someone" "$TEST_ROOT/out" || fail 'the link target was printed'
 printf 'owner=some.person%sexample.org\n' "$at" > "$TEST_ROOT/external"
 ln -sfn ../../external "$root/home/link"
+git -C "$root" add -- home/link
 "$scan" "$root" > /dev/null || fail 'the file outside the tree was read'
+
+echo 'scenario: staged contents, names and link targets survive working tree edits'
+# A hook may select an alternate index. Only that index holds the old values.
+index="$TEST_ROOT/alternate index"
+printf 'header\0contact=some.person%sexample.org\n' "$at" > "$tracked"
+touch "$root/.aws/credentials"
+ln -sfn "${users_dir}/someone/notes" "$root/home/link"
+GIT_INDEX_FILE="$index" git -C "$root" add -f -- "$tracked" .aws/credentials home/link
+printf 'clean\n' > "$tracked"
+rm "$root/.aws/credentials"
+ln -sfn ../../external "$root/home/link"
+"$scan" "$root" > /dev/null || fail 'an unrelated index was scanned'
+status=0
+GIT_INDEX_FILE="$index" "$scan" "$root" > "$TEST_ROOT/out" 2>&1 || status=$?
+[[ "$status" == 1 ]] || fail 'the selected Git index was not checked'
+for path in '.vscode/settings with spaces.json' .aws/credentials home/link; do
+  grep -Fqx "  [staged] ./$path" "$TEST_ROOT/out" || fail "missing staged path: $path"
+done
+! grep -Fq -e 'some.person' -e "${users_dir}/someone" "$TEST_ROOT/out" || fail 'staged values were printed'
 
 echo 'scenario: local ripgrep output settings do not disable detection'
 printf '%s\n' '--quiet' > "$TEST_ROOT/rg.conf"
