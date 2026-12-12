@@ -942,6 +942,21 @@ for tool in node pnpm java javac; do
   done
 done
 
+echo 'scenario: different shell selections are advisory and aliases of one executable are equivalent'
+mkdir -p "$home/other/test-runtimes"
+cp "$home/test-runtimes/node" "$home/other/test-runtimes/"
+for tool in pnpm java javac; do ln -s "../../test-runtimes/$tool" "$home/other/test-runtimes/$tool"; done
+cat > "$home/.zshrc.local" <<'EOF'
+if [[ ! -o login ]]; then
+  export MISE_DATA_DIR="$HOME/other"
+  path=("$MISE_DATA_DIR/test-runtimes" $path)
+fi
+EOF
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected different shell selections'
+grep -Fq 'non-login interactive shell selects a different node' "$TEST_ROOT/doctor.out" || fail 'doctor missed different Node executables'
+[[ "$(grep -c 'selects a different' "$TEST_ROOT/doctor.out")" == 1 ]] || fail 'doctor reported an alias as a different executable'
+rm "$home/.zshrc.local"
+
 echo 'scenario: a custom startup directory is honored only for its own home'
 mkdir "$TEST_ROOT/zsh-config"
 if HOME="$home" ZDOTDIR="$TEST_ROOT/zsh-config" run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then

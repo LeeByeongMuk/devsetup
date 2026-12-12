@@ -699,7 +699,8 @@ run_in_target_home() (
 cmd_doctor() {
   setup_paths
   local kept_paths="${1:-}" line
-  local failures=0 brew mode label tool output errors local_bin_count
+  local failures=0 brew mode label tool output errors local_bin_count i bin
+  local -a runtimes=(node pnpm java javac) login_bins=()
   ok() { echo "ok: $*"; }
   bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
@@ -745,7 +746,7 @@ cmd_doctor() {
           if resolved="$(whence "$tool")" && [[ "$resolved" == /* ]] &&
             [[ "$resolved" -ef "$bin" || "$resolved" -ef "${commands[mise]}" ]] &&
             "$resolved" "$flag" >/dev/null 2>&1; then
-            print -r -- "runnable=$tool"
+            print -r -- "runnable=$tool=$bin"
           fi
         done
       fi' 2>"$errors")"; then
@@ -760,9 +761,16 @@ cmd_doctor() {
       fi
     done
     if grep -q '^mise=/' <<< "$output"; then
-      for tool in node pnpm java javac; do
-        if grep -Fxq "runnable=$tool" <<< "$output"; then
+      for i in "${!runtimes[@]}"; do
+        tool="${runtimes[$i]}"
+        bin="$(sed -n "s/^runnable=$tool=//p" <<< "$output")"
+        if [[ -n "$bin" ]]; then
           ok "$label runs the mise-managed $tool"
+          if [[ "$mode" == -lic ]]; then
+            login_bins[$i]="$bin"
+          elif [[ -n "${login_bins[$i]-}" && ! "$bin" -ef "${login_bins[$i]}" ]]; then
+            echo "Note: $label selects a different $tool at home than the interactive login shell. Export shared mise paths in ~/.zshenv." >&2
+          fi
         elif [[ "$tool" == javac ]]; then
           bad "$label could not run the mise-managed javac; select a full JDK with java and javac in the same bin directory"
         else
