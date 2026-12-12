@@ -424,9 +424,20 @@ check_parents() {
   done
 }
 
+# Bash read collapses adjacent tabs and skips an unterminated last row.
+# Check the original bytes and keep one snapshot for both restore passes.
+read_manifest() {
+  /usr/bin/perl -ne '
+    /\A(?:(?:file|dir)\t[0-7]{1,4}|(?:link|new)\t-)\t([^\x00\t\r\n]+)\n\z/ or exit 1;
+    exit 1 if $seen{$1}++;
+    s/\Afile\t0+(?=[0-7])/file\t/;
+    print;
+  ' < "$1"
+}
+
 validate_restore_entry() {
   local kind="$1" mode="$2" path="$3" target saved
-  [[ -n "$path" && "$path" != /* && "/$path/" != */../* && "/$path/" != */./* ]] || fail "unsafe path in backup: $path"
+  [[ "/$path/" != *//* && "/$path/" != */../* && "/$path/" != */./* ]] || fail "unsafe path in backup: $path"
   [[ "$kind" != new ]] || return 0
   check_parents "$destination" "$path"
   target="$destination/$path"
@@ -438,6 +449,7 @@ validate_restore_entry() {
         [[ -L "$saved" ]] || fail "missing link in backup: $path"
       else
         [[ -f "$saved" && ! -L "$saved" ]] || fail "missing file in backup: $path"
+        [[ "$(stat -f '%Lp' "$saved")" == "$mode" ]] || fail "file mode differs from backup manifest: $path"
       fi
       [[ ! -e "$target" || -L "$target" || -f "$target" ]] || fail "move the directory or special file at $target before restoring"
       ;;
@@ -492,7 +504,7 @@ restore_entry() (
 cmd_restore() {
   setup_paths
   lock_home
-  local name="${1:-}" backup_dir kind mode path target
+  local name="${1:-}" backup_dir manifest kind mode path target
   local snapshot saved_metadata target_metadata recovery='' before
   if [[ -z "$name" ]]; then
     if report_interrupted_backups; then
@@ -517,9 +529,11 @@ cmd_restore() {
     fi
   fi
   [[ ! -L "$backup_dir" && -f "$backup_dir/manifest.tsv" && ! -L "$backup_dir/manifest.tsv" ]] || fail "backup not found: $name"
+  manifest="$(read_manifest "$backup_dir/manifest.tsv")" || fail "invalid or incomplete backup manifest: $name"
+  [[ -n "$manifest" ]] || fail "empty backup manifest: $name"
   while IFS=$'\t' read -r kind mode path; do
     validate_restore_entry "$kind" "$mode" "$path"
-  done < "$backup_dir/manifest.tsv"
+  done <<< "$manifest"
   while IFS=$'\t' read -r kind mode path; do
     # A previous entry in a legacy manifest may just have restored a symlink.
     validate_restore_entry "$kind" "$mode" "$path"
@@ -541,6 +555,8 @@ cmd_restore() {
             recovery="$(mktemp -d "$state_root/before-restore.XXXXXX")"
             echo "Pre-restore files: $recovery"
           fi
+          check_parents "$recovery" "$path"
+          [[ ! -e "$recovery/$path" && ! -L "$recovery/$path" ]] || fail "duplicate recovery path: $path"
           mkdir -p "$recovery/$(dirname "$path")"
           cp -Pp "$target" "$recovery/$path" || fail "could not preserve $path before restoring"
         fi
@@ -550,7 +566,7 @@ cmd_restore() {
       dir) chmod "$mode" "$target"; echo "restored mode $mode: $path" ;;
       new) echo "left in place (added by apply): $path" ;;
     esac
-  done < "$backup_dir/manifest.tsv"
+  done <<< "$manifest"
 }
 
 # Use a fresh environment for shell diagnostics and keep network settings for

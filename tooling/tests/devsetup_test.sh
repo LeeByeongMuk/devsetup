@@ -522,12 +522,15 @@ legacy_name=20000101-010203
 legacy_dir="$home/.local/state/devsetup/backups/$legacy_name"
 mkdir -p "$legacy_dir/files"
 echo 'legacy zshrc' > "$legacy_dir/files/.zshrc"
+chmod 644 "$legacy_dir/files/.zshrc"
 printf 'file\t644\t.zshrc\n' > "$legacy_dir/manifest.tsv"
 if run_home restore > /dev/null 2>&1; then fail 'restore selected an unscoped legacy backup automatically'; fi
 if run_home restore "$legacy_name" --dry-run > /dev/null 2>&1; then fail 'restore ignored --dry-run'; fi
 [[ ! -e "$home/.zshrc" ]] || fail 'restore with extra arguments wrote a home file'
 run_home restore "$legacy_name" > /dev/null
 [[ "$(cat "$home/.zshrc")" == 'legacy zshrc' ]] || fail 'explicit restore could not read the old backup format'
+printf 'file\t0644\t.zshrc\n' > "$legacy_dir/manifest.tsv"
+[[ "$(run_home restore "$legacy_name")" == 'already restored: .zshrc' ]] || fail 'a leading zero caused a repeat restore'
 mv "$legacy_dir/files" "$legacy_dir/originals"
 ln -s originals "$legacy_dir/files"
 echo 'later edit' > "$home/.zshrc"
@@ -541,6 +544,34 @@ mkdir "$home"
 if run_home restore "$legacy_name" > /dev/null 2>&1; then fail 'restore accepted a legacy backup from another home'; fi
 [[ ! -e "$home/.zshrc" ]] || fail 'an unscoped legacy backup modified another home'
 unset test_state_home
+
+echo 'scenario: a damaged manifest is rejected before the first restore or recovery copy'
+home="$TEST_ROOT/legacy"
+echo 'legacy profile' > "$legacy_dir/files/.zprofile"
+chmod 644 "$legacy_dir/files/.zprofile"
+ln -s missing "$legacy_dir/files/.tmux.conf"
+echo 'external profile' > "$TEST_ROOT/external-profile"
+ln -s "$TEST_ROOT/external-profile" "$home/.zprofile"
+for defect in empty truncated extra-tab duplicate invalid-mode changed-mode link-mode new-mode repeated-link; do
+  {
+    [[ "$defect" == empty ]] || printf 'file\t644\t.zprofile\n'
+    case "$defect" in
+      truncated) printf 'file\t644\t.zshrc' ;;
+      extra-tab) printf 'file\t\t644\t.zshrc\n' ;;
+      duplicate) printf 'file\t644\t.zprofile\n' ;;
+      invalid-mode) printf 'file\t888\t.zshrc\n' ;;
+      changed-mode) printf 'file\t600\t.zshrc\n' ;;
+      link-mode) printf 'link\t644\t.tmux.conf\n' ;;
+      new-mode) printf 'new\t644\t.tmux.conf\n' ;;
+      # A second recovery copy could follow the link saved by the first.
+      repeated-link) printf 'file\t600\t.zprofile\n' ;;
+    esac
+  } > "$legacy_dir/manifest.tsv"
+  if run_home restore "$legacy_name" > "$TEST_ROOT/restore.out" 2>&1; then fail "restore accepted $defect"; fi
+  [[ -L "$home/.zprofile" && "$(cat "$home/.zshrc")" == 'later edit' ]] || fail "restore changed the home before rejecting $defect"
+  [[ "$(cat "$TEST_ROOT/external-profile")" == 'external profile' ]] || fail "restore followed a recovery link ($defect)"
+  if grep -q '^Pre-restore files:' "$TEST_ROOT/restore.out"; then fail "recovery started before rejecting $defect"; fi
+done
 
 echo 'scenario: a file edited after apply is not replaced without an answer'
 home="$TEST_ROOT/empty home"

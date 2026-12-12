@@ -54,6 +54,7 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파�
 | --- | --- |
 | 이전 형식의 `before-apply.*` | 백업의 `files/`와 현재 홈을 비교해 필요한 파일만 복사합니다. 건너뛴 파일도 백업에 포함됩니다. `initially-absent.txt`는 당시 없던 파일 목록입니다. |
 | 이전 형식의 `manifest.tsv` | `~/.local/state/devsetup/backups/`에 있으면 백업 이름을 지정해 복원합니다. |
+| 손상된 `manifest.tsv` 또는 권한이 바뀐 백업 파일 | 복원을 시작하기 전에 중단합니다. 백업의 `files/`와 현재 홈을 비교해 필요한 파일과 원래 권한을 확인하세요. |
 | 적용 중 중단된 `.pending.*` | `backups`가 알려주는 `files/`에서 원본을 확인해 복구하고 해당 디렉터리를 백업 목록 밖으로 옮깁니다. |
 
 기본 백업은 `~/.local/state/devsetup/` 아래에 있습니다. `XDG_STATE_HOME`을 따로 지정했다면 당시 경로의 `devsetup/` 아래를 확인하세요.
