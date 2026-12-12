@@ -8,8 +8,11 @@ fail() { echo "test failed: $*" >&2; exit 1; }
 scan="$REPO_ROOT/tooling/scripts/scan-sensitive.sh"
 bash -n "$scan"
 command -v rg >/dev/null 2>&1 || { echo 'skip: sensitive value scenarios (ripgrep is not installed)'; exit 0; }
-TEST_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/devsetup-sensitive-test.XXXXXX")" && pwd -P)"
-trap 'rm -rf "$TEST_ROOT"' EXIT
+# Bash 3.2 accepts cd "". Stop on mktemp failure before arming cleanup.
+scratch="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/devsetup-sensitive-test.XXXXXX")" || exit 1
+TEST_ROOT="$(cd -P -- "${scratch:?}" && /bin/pwd -P)" || exit 1
+[[ "$TEST_ROOT" -ef "$scratch" && ! "$TEST_ROOT" -ef . ]] || exit 1
+trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 
 # Hooks can export an absolute index or Git directory. Even git -C would
 # write fixture entries there. Isolate fixture commands and the scanner.

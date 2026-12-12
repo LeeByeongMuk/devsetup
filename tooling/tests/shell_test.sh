@@ -8,8 +8,11 @@ fail() { echo "test failed: $*" >&2; exit 1; }
 command -v zsh >/dev/null 2>&1 || { echo 'skip: zsh startup scenarios (zsh is not installed)'; exit 0; }
 zsh -n "$REPO_ROOT/home/dot_zprofile"
 zsh -n "$REPO_ROOT/home/dot_zshrc"
-TEST_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/devsetup-shell-test.XXXXXX")" && pwd -P)"
-trap 'rm -rf "$TEST_ROOT"' EXIT
+# Bash 3.2 accepts cd "". Stop on mktemp failure before arming cleanup.
+scratch="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/devsetup-shell-test.XXXXXX")" || exit 1
+TEST_ROOT="$(cd -P -- "${scratch:?}" && /bin/pwd -P)" || exit 1
+[[ "$TEST_ROOT" -ef "$scratch" && ! "$TEST_ROOT" -ef . ]] || exit 1
+trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 
 # Each scenario gets its own home and its own stand-in Homebrew prefix, so the
 # tools installed on this machine do not decide the result.

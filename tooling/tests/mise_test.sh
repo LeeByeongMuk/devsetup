@@ -17,8 +17,11 @@ if [[ -z "$mise_bin" ]] || ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 mise_bin="$(command -v "$mise_bin")" || fail 'MISE_BIN is not executable'
-TEST_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/devsetup-mise-test.XXXXXX")" && pwd -P)"
-trap 'rm -rf "$TEST_ROOT"' EXIT
+# Bash 3.2 accepts cd "". Stop on mktemp failure before arming cleanup.
+scratch="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/devsetup-mise-test.XXXXXX")" || exit 1
+TEST_ROOT="$(cd -P -- "${scratch:?}" && /bin/pwd -P)" || exit 1
+[[ "$TEST_ROOT" -ef "$scratch" && ! "$TEST_ROOT" -ef . ]] || exit 1
+trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 
 # A separate home keeps the real tools and settings out of the result, and
 # offline mode keeps mise from fetching version lists.

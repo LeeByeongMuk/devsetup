@@ -4,8 +4,11 @@ set -euo pipefail
 unset CDPATH
 SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
-TEST_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/devsetup-cli-test.XXXXXX")" && pwd -P)"
-trap 'rm -rf "$TEST_ROOT"' EXIT
+# Bash 3.2 accepts cd "". Stop on mktemp failure before arming cleanup.
+scratch="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/devsetup-cli-test.XXXXXX")" || exit 1
+TEST_ROOT="$(cd -P -- "${scratch:?}" && /bin/pwd -P)" || exit 1
+[[ "$TEST_ROOT" -ef "$scratch" && ! "$TEST_ROOT" -ef . ]] || exit 1
+trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 fail() { echo "test failed: $*" >&2; exit 1; }
 devsetup="$REPO_ROOT/devsetup"
 bash -n "$devsetup"
