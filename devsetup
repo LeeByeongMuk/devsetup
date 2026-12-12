@@ -261,7 +261,9 @@ apply_one() {
   elif [[ -L "$target" || -f "$target" ]]; then
     if [[ -z "$staging" ]]; then
       ( umask 077; mkdir -p "$backups_root" ) || return 1
-      staging="$(private_snapshot_dir "$backups_root/.pending.XXXXXX")" || return 1
+      # Reserve the full length of YYYYMMDD-HHMMSS-000001 before writing.
+      # Renaming a shorter stage could make a saved path exceed PATH_MAX.
+      staging="$(private_snapshot_dir "$backups_root/.pending.XXXXXXXXXXXXX")" || return 1
     fi
     saved="$staging/files/$path"
     mkdir -p "$(dirname "$saved")" || return 1
