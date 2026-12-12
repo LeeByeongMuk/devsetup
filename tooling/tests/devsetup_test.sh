@@ -469,12 +469,49 @@ for label in alpha beta; do
   [[ -z "$(run_home backups)" ]] || fail 'backups listed a backup from another destination'
   printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'apply failed with a shared XDG state directory'
 done
+if [[ "$TEST_ROOT/ALPHA" -ef "$TEST_ROOT/alpha" ]]; then
+  home="$TEST_ROOT/ALPHA"
+  [[ -n "$(run_home backups)" ]] || fail 'changing the spelling of the same home hid its backup'
+fi
 for label in alpha beta; do
   home="$TEST_ROOT/$label"
   run_home restore > /dev/null
   [[ "$(cat "$home/.zshrc")" == "$label original" ]] || fail 'restore used a backup from another destination'
 done
 unset test_state_home
+
+echo 'scenario: default restore selects the latest completed backup across time zones'
+home="$TEST_ROOT/travel"
+mkdir "$home"
+echo first > "$home/.zprofile"
+printf 'overwrite\n' | TZ=Asia/Seoul run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'first apply failed'
+first="$(run_home backups)"
+echo second > "$home/.zprofile"
+printf 'overwrite\n' | TZ=America/Los_Angeles run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'second apply failed'
+second="$(sed -n 's/^Undo with: .\/devsetup restore //p' "$TEST_ROOT/apply.out")"
+travel_backups="$(find "$home/.local/state" -name backups -type d)"
+mkdir "$travel_backups/unrelated"
+[[ -n "$second" && "$(run_home backups)" == "$first"$'\n'"$second" ]] || fail 'backup list is not in creation order'
+run_home restore > /dev/null
+[[ "$(cat "$home/.zprofile")" == second ]] || fail 'restore selected an older backup after a time zone change'
+
+echo 'scenario: an editor saves while restore prepares the replacement'
+mkdir "$TEST_ROOT/restore-bin"
+cat > "$TEST_ROOT/restore-bin/cp" <<'STUB'
+#!/bin/sh
+/bin/cp "$@" || exit 1
+case "$3" in
+  */.devsetup-restore.*/entry) echo 'concurrent save' > "$DEVSETUP_HOME/.zprofile" ;;
+esac
+STUB
+chmod +x "$TEST_ROOT/restore-bin/cp"
+for state in existing absent; do
+  if [[ "$state" == existing ]]; then echo 'before restore' > "$home/.zprofile"; else rm "$home/.zprofile"; fi
+  if env PATH="$TEST_ROOT/restore-bin:$clean_path" DEVSETUP_HOME="$home" \
+      "$devsetup" restore > "$TEST_ROOT/restore.out" 2>&1; then fail "restore replaced a concurrent save ($state)"; fi
+  grep -Fq '.zprofile changed during restore' "$TEST_ROOT/restore.out" || fail 'restore did not identify the edited file'
+  [[ "$(cat "$home/.zprofile")" == 'concurrent save' ]] || fail 'restore erased a concurrent save'
+done
 
 echo 'scenario: an explicit legacy backup in the local state directory remains usable'
 home="$TEST_ROOT/legacy"
@@ -488,6 +525,13 @@ if run_home restore "$legacy_name" --dry-run > /dev/null 2>&1; then fail 'restor
 [[ ! -e "$home/.zshrc" ]] || fail 'restore with extra arguments wrote a home file'
 run_home restore "$legacy_name" > /dev/null
 [[ "$(cat "$home/.zshrc")" == 'legacy zshrc' ]] || fail 'explicit restore could not read the old backup format'
+mv "$legacy_dir/files" "$legacy_dir/originals"
+ln -s originals "$legacy_dir/files"
+echo 'later edit' > "$home/.zshrc"
+if run_home restore "$legacy_name" > /dev/null 2>&1; then fail 'restore followed a linked backup files directory'; fi
+[[ "$(cat "$home/.zshrc")" == 'later edit' ]] || fail 'invalid backup replaced an edit'
+rm "$legacy_dir/files"
+mv "$legacy_dir/originals" "$legacy_dir/files"
 test_state_home="$home/.local/state"
 home="$TEST_ROOT/other-legacy-home"
 mkdir "$home"
