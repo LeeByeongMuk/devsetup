@@ -4,6 +4,8 @@
 
 ## 프로젝트별 도구
 
+`./devsetup doctor`는 mise가 선택한 `java`와 `javac`가 같은 JDK의 `bin`에 있는지 확인합니다. 검사에 실패하면 홈에서 `mise which java`와 `mise which javac`의 결과를 비교하세요. 컴파일러가 없다면 [mise의 JDK 설정](https://mise.jdx.dev/lang/java.html)을 확인하세요.
+
 - **Android** — 프로젝트의 JDK 선언과 Gradle Wrapper 버전을 확인하고 IDE의 Gradle JDK와 CLI의 `JAVA_HOME`을 맞춥니다. JDK 17이 필요한 저장소는 로컬 `mise.local.toml`의 `[tools]`에 `java = "temurin-17"`을 지정할 수 있습니다. SDK 플랫폼·Build Tools·NDK는 프로젝트가 지정한 버전을 설치하세요. [Android 빌드 JDK](https://developer.android.com/build/jdks) · [Gradle 호환표](https://docs.gradle.org/current/userguide/compatibility.html)
 - **iOS·컨테이너·Python** — iOS 빌드는 전체 Xcode와 시뮬레이터, Compose는 실행 중인 Docker 엔진이 필요합니다. `uv.lock`을 쓰는 프로젝트에서는 `uv sync --locked`로 설치합니다. 추가 SDK·CLI는 프로젝트 README와 CI를 따르세요.
 - **에이전트** — dotagents의 기존 `legacy` 설치에서 전환할 때는 Claude 설정과 사용자 정의 Codex 훅을 먼저 백업합니다. 설치 후 dotagents에서 `make doctor`, Codex에서 `/hooks`로 연결을 확인하세요. [dotagents 이행 절차](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/designs/install-layouts.md#이행과-제거)

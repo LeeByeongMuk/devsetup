@@ -660,13 +660,24 @@ cmd_doctor() {
       print -r -- "path=${(j.:.)path}"
       for tool in brew tmux mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done
       if (( $+commands[mise] )); then
-        for tool in node pnpm java; do
+        java_dir=
+        for tool in node pnpm java javac; do
+          bin="$(command mise which "$tool" 2>/dev/null)" || continue
+          [[ -x "$bin" ]] || continue
           flag=--version
-          [[ "$tool" != java ]] || flag=-version
+          if [[ "$tool" == java || "$tool" == javac ]]; then
+            # Exclude macOS launchers and a compiler from a different JDK.
+            [[ ! "$bin" -ef "/usr/bin/$tool" ]] || continue
+            if [[ "$tool" == java ]]; then
+              java_dir="${bin:A:h}"
+            else
+              [[ -n "$java_dir" && "${bin:A:h}" -ef "$java_dir" ]] || continue
+            fi
+            flag=-version
+          fi
           # Unix mise shims point at mise itself. Compare inodes to allow
           # version aliases and shims while rejecting unrelated PATH entries.
-          if bin="$(command mise which "$tool" 2>/dev/null)" && [[ -x "$bin" ]] &&
-            resolved="$(whence "$tool")" && [[ "$resolved" == /* ]] &&
+          if resolved="$(whence "$tool")" && [[ "$resolved" == /* ]] &&
             [[ "$resolved" -ef "$bin" || "$resolved" -ef "${commands[mise]}" ]] &&
             "$resolved" "$flag" >/dev/null 2>&1; then
             print -r -- "runnable=$tool"
@@ -684,9 +695,11 @@ cmd_doctor() {
       fi
     done
     if grep -q '^mise=/' <<< "$output"; then
-      for tool in node pnpm java; do
+      for tool in node pnpm java javac; do
         if grep -Fxq "runnable=$tool" <<< "$output"; then
           ok "$label runs the mise-managed $tool"
+        elif [[ "$tool" == javac ]]; then
+          bad "$label could not run the mise-managed javac; select a full JDK with java and javac in the same bin directory"
         else
           bad "$label could not run the mise-managed $tool; check mise config ls, mise install and PATH"
         fi

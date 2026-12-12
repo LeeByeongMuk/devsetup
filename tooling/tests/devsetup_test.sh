@@ -733,7 +733,7 @@ cat > "$prefix/bin/mise" <<'STUB'
 #!/bin/sh
 tools="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes"
 config="${MISE_GLOBAL_CONFIG_FILE:-${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}/config.toml}"
-case "${0##*/}" in node|pnpm|java) exec "$tools/${0##*/}" "$@" ;; esac
+case "${0##*/}" in node|pnpm|java|javac) exec "$tools/${0##*/}" "$@" ;; esac
 case "$1" in
   activate) echo 'path=("${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes" $path)' ;;
   install)
@@ -754,7 +754,9 @@ mkdir "$home/test-runtimes"
 for tool in node pnpm; do
   printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$home/test-runtimes/$tool"
 done
-printf '#!/bin/sh\n[ "$1" = -version ]\n' > "$home/test-runtimes/java"
+for tool in java javac; do
+  printf '#!/bin/sh\n[ "$1" = -version ]\n' > "$home/test-runtimes/$tool"
+done
 chmod +x "$home"/test-runtimes/*
 chmod +x "$prefix/bin/brew" "$prefix/bin/tmux" "$prefix/bin/mise"
 ln -s "$real_chezmoi" "$prefix/bin/chezmoi"
@@ -765,7 +767,7 @@ run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor failed on an applied h
 grep -q '^ok: non-login interactive shell finds tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check tmux in a non-login shell'
 grep -q '^ok: login shell has ~/.local/bin on PATH once$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check ~/.local/bin'
 shell_labels=('login shell' 'non-login interactive shell' 'non-interactive login shell')
-for tool in node pnpm java; do
+for tool in node pnpm java javac; do
   for label in "${shell_labels[@]}"; do
     grep -Fxq "ok: $label runs the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool in $label"
   done
@@ -922,9 +924,20 @@ for tool in pnpm java; do
 done
 mv "$prefix/bin/java" "$home/test-runtimes/java"
 printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$home/test-runtimes/pnpm"
+echo 'scenario: doctor requires the compiler and launcher from one JDK'
+mkdir "$home/other-jdk"
+mv "$home/test-runtimes/javac" "$home/other-jdk/javac"
+for jdk in incomplete mixed; do
+  if [[ "$jdk" == mixed ]]; then ln -s ../other-jdk/javac "$home/test-runtimes/javac"; fi
+  if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail "doctor accepted a $jdk JDK"; fi
+  grep -Fq 'select a full JDK' "$TEST_ROOT/doctor.out" || fail "doctor did not explain the $jdk JDK"
+  grep -Fqx 'ok: login shell runs the mise-managed java' "$TEST_ROOT/doctor.out" || fail 'the working Java launcher was rejected'
+done
+rm "$home/test-runtimes/javac"
+mv "$home/other-jdk/javac" "$home/test-runtimes/javac"
 echo 'scenario: doctor accepts mise shims and detects a shadowed tool in a non-login shell'
 mkdir "$home/test-shims" "$home/test-shadow"
-for tool in node pnpm java; do ln -s "$prefix/bin/mise" "$home/test-shims/$tool"; done
+for tool in node pnpm java javac; do ln -s "$prefix/bin/mise" "$home/test-shims/$tool"; done
 printf '%s\n' 'path=("$HOME/test-shims" $path)' > "$home/.zshrc.local"
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected working mise shims'
 printf '#!/bin/sh\nexit 0\n' > "$home/test-shadow/node"
