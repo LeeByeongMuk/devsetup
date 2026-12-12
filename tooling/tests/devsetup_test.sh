@@ -831,7 +831,7 @@ mkdir -p "$prefix/bin"
 cat > "$prefix/bin/brew" <<STUB
 #!/bin/sh
 case "\$1" in
-  shellenv) echo 'export PATH="$prefix/bin\${PATH+:\$PATH}";' ;;
+  shellenv) echo 'export HOMEBREW_PREFIX="$prefix"; export PATH="$prefix/bin\${PATH+:\$PATH}";' ;;
   --version) echo 'Homebrew test' ;;
   --prefix) echo '$prefix' ;;
   bundle)
@@ -915,6 +915,16 @@ DEVSETUP_TEST_LOCKS="$install_home/.local/state" MISE_DATA_DIR="$TEST_ROOT/calle
 has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the base package group'
 [[ -f "$install_home/.zshrc" && -f "$install_home/mise-installed" ]] || fail 'install missed home files or runtimes'
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'install did not complete doctor'
+
+echo 'scenario: install uses Homebrew tools ahead of stale caller executables'
+mkdir "$TEST_ROOT/old-bin"
+ln -s /usr/bin/false "$TEST_ROOT/old-bin/mise"
+ln -s /usr/bin/false "$TEST_ROOT/old-bin/chezmoi"
+rm "$install_home/mise-installed"
+env PATH="$TEST_ROOT/old-bin:$clean_path" HOMEBREW_PREFIX="$nowhere" BREW="$prefix/bin/brew" \
+  DEVSETUP_HOME="$install_home" XDG_STATE_HOME="$install_home/.local/state" \
+  "$devsetup" install </dev/null > "$TEST_ROOT/install.out" || fail 'install discarded brew shellenv'
+[[ -f "$install_home/mise-installed" ]] || fail 'install did not use the Homebrew mise'
 
 echo 'scenario: an alternate home with XDG settings gets its first active mise config'
 custom_home="$TEST_ROOT/fresh custom home"

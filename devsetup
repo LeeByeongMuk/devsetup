@@ -80,7 +80,7 @@ cmd_bootstrap() {
   if brew="$(find_tool brew "${BREW:-}")"; then
     echo "Homebrew is already installed: $brew"
   else
-    install_homebrew
+    ( install_homebrew )  # Limit the EXIT trap for the installer to this step.
     brew="$(find_tool brew)" || fail "Homebrew was not found after the installer finished"
   fi
   shellenv="$("$brew" shellenv bash)" || fail "installed Homebrew could not provide its shell environment"
@@ -786,7 +786,7 @@ cmd_doctor() {
 cmd_install() {
   local mise kept_paths=''
   setup_paths
-  ( cmd_bootstrap )
+  cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
   ( cmd_packages install )
   cmd_apply kept_paths
   release_home_lock
