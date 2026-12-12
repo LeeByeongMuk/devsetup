@@ -2,7 +2,7 @@
 # Restore a development environment on an Apple Silicon Mac.
 # Runs on the bash 3.2 that macOS ships. See `./devsetup help`.
 set -euo pipefail
-unset CDPATH
+unset CDPATH GREP_OPTIONS
 # Never create group- or world-writable startup files. Keep stricter masks.
 umask go-w
 

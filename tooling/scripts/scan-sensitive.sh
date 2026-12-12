@@ -6,7 +6,7 @@
 set +x
 set -euo pipefail
 
-unset CDPATH
+unset CDPATH GREP_OPTIONS
 SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
 requested="${1:-$SCRIPT_DIR/../..}"
 [[ -d "$requested" ]] || { echo "error: not a directory: $requested" >&2; exit 2; }
