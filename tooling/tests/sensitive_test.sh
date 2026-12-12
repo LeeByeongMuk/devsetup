@@ -89,7 +89,7 @@ for ignore in .ignore .rgignore; do
 done
 
 echo 'scenario: a file name that usually holds secrets is reported'
-mkdir -p "$root/home/private_dot_aws" "$root/home/dot_aws" "$root/.aws"
+mkdir -p "$root/home/private_dot_aws" "$root/home/dot_aws" "$root/.aws" "$root/docs/.AWS"
 sensitive_paths=(
   credentials.json .env.local .env.production.sample home/private_dot_env
   home/dot_env.work.template home/private_dot_env.work.example
@@ -100,7 +100,11 @@ sensitive_paths=(
   home/create_private_auth.json home/private_dot_aws/create_private_credentials.tmpl
 )
 # The scanner covers attribute combinations beyond the common Git ignores.
-source_paths=(home/create_private_readonly_dot_env.local home/symlink_dot_env.tmpl)
+source_paths=(
+  home/create_private_readonly_dot_env.local home/symlink_dot_env.tmpl
+  docs/.ENV.local docs/.env.Example docs/AUTH.JSON.TMPL docs/signing.PEM docs/.AWS/Credentials
+  home/Create_Private_DOT_ENV.local
+)
 for path in "${sensitive_paths[@]}" "${source_paths[@]}"; do : > "$root/$path"; done
 if "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then fail 'sensitive file names were skipped'; fi
 for path in "${sensitive_paths[@]}" "${source_paths[@]}"; do
@@ -138,6 +142,15 @@ grep -Fq '.vscode/settings with spaces.json' "$TEST_ROOT/out" || fail 'the track
 git -C "$root" rm -q --cached -- "$tracked"
 rm "$tracked"
 
+echo 'scenario: a trailing newline in a Git directory name cannot hide its files'
+odd_dir=$'docs/with spaces\n'
+mkdir "$root/$odd_dir"
+printf 'contact=some.person%sexample.org\n' "$at" > "$root/$odd_dir/note"
+if "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then fail 'a newline hid a sensitive file'; fi
+printf -v escaped '%q' "$odd_dir/note"
+grep -Fqx "  $escaped" "$TEST_ROOT/out" || fail 'the path was split across report lines'
+rm "$root/$odd_dir/note"
+
 echo 'scenario: link text is scanned without opening its target'
 ln -s "${users_dir}/someone/notes" "$root/home/link"
 git -C "$root" add -- home/link
@@ -153,7 +166,7 @@ echo 'scenario: staged contents, names and link targets survive working tree edi
 # A hook may select an alternate index. Only that index holds the old values.
 index="$TEST_ROOT/alternate index"
 printf 'header\0contact=some.person%sexample.org\n' "$at" > "$tracked"
-staged_name='home/private_dot_aws/create_private_credentials.tmpl'
+staged_name='home/private_dot_aws/Create_Private_Credentials.TMPL'
 touch "$root/.aws/credentials" "$root/$staged_name"
 ln -sfn "${users_dir}/someone/notes" "$root/home/link"
 GIT_INDEX_FILE="$index" git -C "$root" add -f -- "$tracked" .aws/credentials home/link "$staged_name"

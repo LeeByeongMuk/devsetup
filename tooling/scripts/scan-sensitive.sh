@@ -28,6 +28,15 @@ add_link() {
   scan_paths+=("$copy")
 }
 
+# Check parent components without stripping a final newline from their names.
+plain_parent() {
+  local dir="${1%/*}"
+  while [[ "$dir" != "$root" && "$dir" != "$scratch" ]]; do
+    [[ "$dir" == /* && ! -L "$dir" ]] || return 1
+    dir="${dir%/*}"
+  done
+}
+
 # Git's index includes tracked files even if a later ignore rule matches them.
 # Keep ignored, untracked machine settings out of the content scan.
 scan_paths=("$root")
@@ -40,7 +49,7 @@ if [[ "$(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]]
     file="$root/$path"
     [[ -f "$file" || -L "$file" ]] || continue
     # A tracked directory may have been replaced locally with a symlink.
-    [[ "$(cd "${file%/*}" && pwd -P)" == "${file%/*}" ]] || continue
+    plain_parent "$file" || continue
     if [[ -L "$file" ]]; then
       add_link "$file"
     else
@@ -56,7 +65,7 @@ if [[ "$(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]]
     file="$root/$path"
     if [[ -L "$file" ]]; then file="$scratch/links/$path"; fi
     if [[ -f "$file" && ! -L "$file" ]] &&
-       [[ "$(cd "${file%/*}" && pwd -P)" == "${file%/*}" ]] &&
+       plain_parent "$file" &&
        [[ "$(git -C "$root" hash-object --no-filters -- "$file")" == "$blob" ]]; then
       continue
     fi
@@ -68,13 +77,22 @@ else
   while IFS= read -r -d '' file; do add_link "$file"; done < "$file_list"
 fi
 
+# Escape only names that would otherwise span or overwrite report lines.
+path_line() {
+  local path="${1#"$scratch/links/"}"
+  path="${path#"$root/"}"
+  case "$path" in
+    *$'\n'*|*$'\r'*) printf '%q\n' "$path" ;;
+    *) printf '%s\n' "$path" ;;
+  esac
+}
+
 report() {
   local message="$1" files="$2" file
   [[ -n "$files" ]] || return 0
   echo "error: $message" >&2
   while IFS= read -r file; do
-    file="${file#"$scratch/links/"}"
-    printf '  %s\n' "${file#"$root/"}" >&2
+    printf '  %s\n' "$file" >&2
   done <<< "$files"
   failures=$((failures + 1))
 }
@@ -101,7 +119,7 @@ search_index() {
     if git -C "$root" cat-file blob "${staged_blobs[i]}" |
        rg --no-config --text --only-matching --no-filename --no-line-number "$@" |
        grep -Ev -- "$allowed" >/dev/null; then
-      printf '%s\n' "${staged_paths[i]}"
+      path_line "${staged_paths[i]}"
     else
       status=("${PIPESTATUS[@]}")
       [[ "${status[0]}" -eq 0 && "${status[1]}" -le 1 && "${status[2]}" -le 1 ]] ||
@@ -111,7 +129,9 @@ search_index() {
 }
 
 search() {
-  search_tree "$@"
+  local file
+  search_tree --null "$@" > "$file_list" || exit 2
+  while IFS= read -r -d '' file; do path_line "$file"; done < "$file_list"
   search_index '^$' "$@"
 }
 
@@ -122,7 +142,7 @@ search_except() {
   while IFS= read -r -d '' file; do
     matches="$(rg --no-config --text --only-matching --no-filename --no-line-number --regexp "$pattern" -- "$file")" || exit 2
     if grep -Evq -- "$allowed" <<< "$matches"; then
-      printf '%s\n' "$file"
+      path_line "$file"
     fi
   done < "$file_list"
   search_index "$allowed" --regexp "$pattern"
@@ -131,31 +151,38 @@ search_except() {
 # Check even ignored files. Keep the sample exceptions as narrow as .gitignore.
 sensitive_names() {
   local file name attribute i
+  local -a attributes
   {
     find "$root" -name .git -prune -o \( -type f -o -type l \) -print0 || exit 2
     for ((i=0; i<${#staged_paths[@]}; i++)); do printf '%s\0' "${staged_paths[i]}"; done
   } |
   while IFS= read -r -d '' file; do
+    # Git can ignore mixed-case credentials on a case-insensitive volume.
+    shopt -s nocasematch
     name="${file##*/}"
     if [[ "$file" == "$root/home/"* || "$file" == '[staged] ./home/'* ]]; then
       # Strip chezmoi file attributes in source order, retaining dot_ and
       # .tmpl for the exact sample exceptions and credential checks below.
-      for attribute in create_ modify_ symlink_ encrypted_ private_ readonly_ empty_ executable_; do
-        name="${name#"$attribute"}"
-      done
+      attributes=(create_ modify_ symlink_ encrypted_ private_ readonly_ empty_ executable_)
     else
-      name="${name#private_}"
+      attributes=(private_)
     fi
+    for attribute in "${attributes[@]}"; do
+      case "$name" in "$attribute"*) name="${name#*_}" ;; esac
+    done
+    shopt -u nocasematch
     case "$name" in
       .env.example|.env.sample|.env.template|dot_env.example|dot_env.sample|dot_env.template) continue ;;
     esac
     # chezmoi renders a .tmpl source to the same credential file.
-    case "${name%.tmpl}" in
+    shopt -s nocasematch
+    case "$name" in *.tmpl) name="${name%.*}" ;; esac
+    case "$name" in
       .env|.env.*|dot_env|dot_env.*|auth.json|credentials.json|cookies.json|*.pem|*.key|*.p12) ;;
       credentials) [[ "${file%/*}" == */.aws || "${file%/*}" == *dot_aws ]] || continue ;;
       *) continue ;;
     esac
-    printf '%s\n' "$file"
+    path_line "$file"
   done
 }
 files="$(sensitive_names)"
