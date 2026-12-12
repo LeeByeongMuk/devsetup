@@ -98,23 +98,34 @@ brewfile_for() {
   esac
 }
 
+# Mirror bin/brew's read -r whitespace rules without evaluating brew.env.
+check_bundle_env() {
+  local file="$1" line value LC_ALL=C
+  [[ -r "$file" ]] || return 0
+  [[ -f "$file" ]] || fail "expected a regular Homebrew config file: $file"
+  while read -r line; do
+    case "$line" in
+      HOMEBREW_XDG_CONFIG_HOME=*) config="${line#*=}" ;;
+      HOMEBREW_XDG_CONFIG_HOME+=*) config+="${line#*=}" ;;
+    esac
+    [[ "$line" =~ ^HOMEBREW_BUNDLE_(FORCE_)?INSTALL_CLEANUP\+?= ]] || continue
+    value="$(tr '[:upper:]' '[:lower:]' <<< "${line#*=}")"
+    [[ "$line" != *+=* && "$value" =~ ^(0|false|no|off|nil)?$ ]] ||
+      fail "cannot safely install packages; check Bundle cleanup settings in $file"
+  done < "$file"
+}
+
 # Each Brewfile describes only part of this Mac. Never let Bundle remove
 # packages absent from this one group. brew.env is loaded after our exports.
 guard_bundle_install() {
-  local prefix="$1" config="${XDG_CONFIG_HOME:-${HOMEBREW_XDG_CONFIG_HOME:-}}" file
+  local prefix="$1" config="${HOMEBREW_XDG_CONFIG_HOME:-}"
   unset HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP HOMEBREW_BUNDLE_INSTALL_CLEANUP
+  # The first two files can redirect the user file unless XDG_CONFIG_HOME wins.
+  check_bundle_env /etc/homebrew/brew.env
+  check_bundle_env "$prefix/etc/homebrew/brew.env"
+  config="${XDG_CONFIG_HOME:-$config}"
   if [[ -n "$config" ]]; then config="$config/homebrew"; else config="$HOME/.homebrew"; fi
-  for file in /etc/homebrew/brew.env "$prefix/etc/homebrew/brew.env" "$config/brew.env"; do
-    [[ -r "$file" ]] || continue
-    LC_ALL=C awk '
-      /^[[:space:]]*HOMEBREW_BUNDLE_(FORCE_)?INSTALL_CLEANUP\+?=/ {
-        if ($0 ~ /\+=/) exit 1
-        sub(/^[^=]*=/, "")
-        sub(/[ \t]+$/, "")
-        if (tolower($0) !~ /^(0|false|no|off|nil)?$/) exit 1
-      }
-    ' "$file" || fail "cannot safely install packages; check Bundle cleanup settings in $file"
-  done
+  check_bundle_env "$config/brew.env"
 }
 
 cmd_packages() {

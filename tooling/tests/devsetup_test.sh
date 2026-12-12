@@ -110,6 +110,15 @@ for config in "$HOME/.homebrew" "$TEST_ROOT/brew-prefix/etc/homebrew" "$TEST_ROO
   rm "$config/brew.env"
 done
 
+prefix_env="$TEST_ROOT/brew-prefix/etc/homebrew/brew.env"
+user_env="$TEST_ROOT/user config/homebrew/brew.env"
+printf 'HOMEBREW_XDG_CONFIG_HOME=%s\n' "$TEST_ROOT/user config" > "$prefix_env"
+echo 'HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=1' > "$user_env"
+if BREW="$stub_brew" "$devsetup" packages install > "$TEST_ROOT/error" 2>&1; then fail 'ignored a redirected brew.env'; fi
+grep -Fq "$user_env" "$TEST_ROOT/error" || fail 'missing redirected cleanup setting location'
+XDG_CONFIG_HOME="$TEST_ROOT/other" BREW="$stub_brew" "$devsetup" packages install || fail 'XDG_CONFIG_HOME lost precedence'
+rm "$prefix_env" "$user_env"
+
 for setting in 'false\r\n' '0\nHOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+=0\n'; do
   printf 'HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=%b' "$setting" > "$HOME/.homebrew/brew.env"
   if BREW="$stub_brew" "$devsetup" packages install >/dev/null 2>&1; then fail 'accepted ambiguous cleanup value'; fi
