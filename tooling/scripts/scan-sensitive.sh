@@ -126,14 +126,22 @@ search_except() {
 
 # Check even ignored files. Keep the sample exceptions as narrow as .gitignore.
 sensitive_names() {
-  local file name i
+  local file name attribute i
   {
     find "$root" -name .git -prune -o \( -type f -o -type l \) -print0 || exit 2
     for ((i=0; i<${#staged_paths[@]}; i++)); do printf '%s\0' "${staged_paths[i]}"; done
   } |
   while IFS= read -r -d '' file; do
     name="${file##*/}"
-    name="${name#private_}"
+    if [[ "$file" == "$root/home/"* || "$file" == '[staged] ./home/'* ]]; then
+      # Strip chezmoi file attributes in source order, retaining dot_ and
+      # .tmpl for the exact sample exceptions and credential checks below.
+      for attribute in create_ modify_ symlink_ encrypted_ private_ readonly_ empty_ executable_; do
+        name="${name#"$attribute"}"
+      done
+    else
+      name="${name#private_}"
+    fi
     case "$name" in
       .env.example|.env.sample|.env.template|dot_env.example|dot_env.sample|dot_env.template) continue ;;
     esac

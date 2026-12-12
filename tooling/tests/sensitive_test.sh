@@ -83,14 +83,20 @@ sensitive_paths=(
   .aws/credentials home/dot_aws/credentials.tmpl home/private_credentials.json.tmpl
   home/private_dot_aws/private_credentials home/private_dot_aws/private_credentials.tmpl
   home/private_auth.json.tmpl home/credentials.json.tmpl home/private_cookies.json home/signing.key.tmpl
+  home/create_private_dot_env home/readonly_dot_env home/modify_dot_env.tmpl
+  home/create_private_auth.json home/private_dot_aws/create_private_credentials.tmpl
 )
-for path in "${sensitive_paths[@]}"; do : > "$root/$path"; done
+# The scanner covers attribute combinations beyond the common Git ignores.
+source_paths=(home/create_private_readonly_dot_env.local home/symlink_dot_env.tmpl)
+for path in "${sensitive_paths[@]}" "${source_paths[@]}"; do : > "$root/$path"; done
 if "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then fail 'sensitive file names were skipped'; fi
-for path in "${sensitive_paths[@]}"; do
+for path in "${sensitive_paths[@]}" "${source_paths[@]}"; do
   grep -Fqx "  $path" "$TEST_ROOT/out" || fail "$path was not reported"
   rm "$root/$path"
 done
-touch "$root/.env.example" "$root/home/dot_env.template" "$root/home/private_dot_env.sample"
+safe_paths=(.env.example home/dot_env.template home/private_dot_env.sample home/create_private_dot_env.example
+  home/readonly_dot_env.template home/shared_auth.json docs/create_private_auth.json)
+for path in "${safe_paths[@]}"; do touch "$root/$path"; done
 
 echo 'scenario: hidden files are scanned and Git internals are not'
 printf '%s\n' "path=${users_dir}/someone" > "$root/.hidden-config"
@@ -107,7 +113,7 @@ cp "$REPO_ROOT/.gitignore" "$root/.gitignore"
 for path in "${sensitive_paths[@]}"; do
   git -C "$root" check-ignore -q -- "$path" || fail "Git did not ignore $path"
 done
-for path in .env.example home/dot_env.template home/private_dot_env.sample; do
+for path in "${safe_paths[@]}"; do
   if git -C "$root" check-ignore -q -- "$path"; then fail "Git ignored $path"; fi
 done
 tracked="$root/.vscode/settings with spaces.json"
@@ -134,17 +140,18 @@ echo 'scenario: staged contents, names and link targets survive working tree edi
 # A hook may select an alternate index. Only that index holds the old values.
 index="$TEST_ROOT/alternate index"
 printf 'header\0contact=some.person%sexample.org\n' "$at" > "$tracked"
-touch "$root/.aws/credentials"
+staged_name='home/private_dot_aws/create_private_credentials.tmpl'
+touch "$root/.aws/credentials" "$root/$staged_name"
 ln -sfn "${users_dir}/someone/notes" "$root/home/link"
-GIT_INDEX_FILE="$index" git -C "$root" add -f -- "$tracked" .aws/credentials home/link
+GIT_INDEX_FILE="$index" git -C "$root" add -f -- "$tracked" .aws/credentials home/link "$staged_name"
 printf 'clean\n' > "$tracked"
-rm "$root/.aws/credentials"
+rm "$root/.aws/credentials" "$root/$staged_name"
 ln -sfn ../../external "$root/home/link"
 "$scan" "$root" > /dev/null || fail 'an unrelated index was scanned'
 status=0
 GIT_INDEX_FILE="$index" "$scan" "$root" > "$TEST_ROOT/out" 2>&1 || status=$?
 [[ "$status" == 1 ]] || fail 'the selected Git index was not checked'
-for path in '.vscode/settings with spaces.json' .aws/credentials home/link; do
+for path in '.vscode/settings with spaces.json' .aws/credentials home/link "$staged_name"; do
   grep -Fqx "  [staged] ./$path" "$TEST_ROOT/out" || fail "missing staged path: $path"
 done
 ! grep -Fq -e 'some.person' -e "${users_dir}/someone" "$TEST_ROOT/out" || fail 'staged values were printed'

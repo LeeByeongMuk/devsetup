@@ -24,6 +24,18 @@ private_dot_env.*
 !private_dot_env.sample
 !private_dot_env.template
 
+# Other chezmoi sources that render the same local credentials.
+/home/**/create_private_dot_env
+/home/**/create_private_dot_env.tmpl
+/home/**/readonly_dot_env
+/home/**/readonly_dot_env.tmpl
+/home/**/modify_dot_env
+/home/**/modify_dot_env.tmpl
+/home/**/create_private_auth.json
+/home/**/create_private_auth.json.tmpl
+/home/**/*dot_aws/create_private_credentials
+/home/**/*dot_aws/create_private_credentials.tmpl
+
 # Include chezmoi's private files and templates.
 **/.aws/credentials
 **/.aws/credentials.tmpl

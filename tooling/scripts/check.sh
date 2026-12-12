@@ -50,8 +50,13 @@ else
   ok "Brewfile entries"
 fi
 
-# dotagents installs these; a second owner would overwrite its links.
-agent_paths="$(find "$REPO_ROOT/home" -maxdepth 1 \( -name '*dot_agents' -o -name '*dot_claude' -o -name '*dot_codex' -o -name '*dot_gemini' \) -print)"
+# A chezmoi symlink template can also replace a link owned by dotagents.
+agent_paths="$(find "$REPO_ROOT/home" -maxdepth 1 -print0 |
+  while IFS= read -r -d '' path; do
+    case "${path%.tmpl}" in
+      (*dot_agents|*dot_claude|*dot_codex|*dot_gemini) printf '%s\n' "$path" ;;
+    esac
+  done)"
 if [[ -n "$agent_paths" ]]; then
   bad "home/ manages a path that dotagents owns"
 else
