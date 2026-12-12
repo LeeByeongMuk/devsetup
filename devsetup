@@ -98,18 +98,42 @@ brewfile_for() {
   esac
 }
 
+# Each Brewfile describes only part of this Mac. Never let Bundle remove
+# packages absent from this one group. brew.env is loaded after our exports.
+guard_bundle_install() {
+  local prefix="$1" config="${XDG_CONFIG_HOME:-${HOMEBREW_XDG_CONFIG_HOME:-}}" file
+  unset HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP HOMEBREW_BUNDLE_INSTALL_CLEANUP
+  if [[ -n "$config" ]]; then config="$config/homebrew"; else config="$HOME/.homebrew"; fi
+  for file in /etc/homebrew/brew.env "$prefix/etc/homebrew/brew.env" "$config/brew.env"; do
+    [[ -r "$file" ]] || continue
+    LC_ALL=C awk '
+      /^[[:space:]]*HOMEBREW_BUNDLE_(FORCE_)?INSTALL_CLEANUP\+?=/ {
+        if ($0 ~ /\+=/) exit 1
+        sub(/^[^=]*=/, "")
+        sub(/[ \t]+$/, "")
+        if (tolower($0) !~ /^(0|false|no|off|nil)?$/) exit 1
+      }
+    ' "$file" || fail "cannot safely install packages; check Bundle cleanup settings in $file"
+  done
+}
+
 cmd_packages() {
-  local action="${1:-}" group="${2:-base}" file brew
+  local action="${1:-}" group="${2:-base}" file brew prefix
   case "$action" in
     check|install) ;;
     *) fail "usage: ./devsetup packages check|install [base|apps]" ;;
   esac
   file="$(brewfile_for "$group")"
   brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew is not installed; run ./devsetup bootstrap"
+  prefix="$("$brew" --prefix)" || fail "could not determine the Homebrew prefix"
+  [[ "$prefix" == /* ]] || fail "expected an absolute Homebrew prefix"
+  # Bundle locates editor commands like code on the caller's PATH.
+  export PATH="$prefix/bin:$PATH"
   if [[ "$action" == check ]]; then
     # A check only reads; keep Homebrew from updating itself first.
     HOMEBREW_NO_AUTO_UPDATE=1 exec "$brew" bundle check --verbose --no-upgrade --file="$file"
   fi
+  guard_bundle_install "$prefix"
   exec "$brew" bundle install --no-upgrade --file="$file"
 }
 

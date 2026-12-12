@@ -10,8 +10,10 @@ devsetup="$REPO_ROOT/devsetup"
 bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
-unset CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE DEVSETUP_HOME DEVSETUP_BREW_INSTALLER
+unset CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER
 for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
+export HOME="$TEST_ROOT/caller-home"
+mkdir "$HOME"
 # The system PATH alone, as on a new Mac. It also selects the bash macOS ships.
 clean_path='/usr/bin:/bin:/usr/sbin:/sbin'
 nowhere="$TEST_ROOT/no-homebrew"
@@ -57,8 +59,13 @@ done
 stub_brew="$TEST_ROOT/stub-brew"
 cat > "$stub_brew" <<'STUB'
 #!/bin/sh
+if [ "$1" = --prefix ]; then echo "${0%/*}/brew-prefix"; exit 0; fi
 printf '%s\n' "$@" > "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "auto-update=${HOMEBREW_NO_AUTO_UPDATE-unset}" >> "$DEVSETUP_TEST_ARGS"
+printf '%s\n' "bin=${PATH%%:*}" >> "$DEVSETUP_TEST_ARGS"
+if [ "$1" = bundle ] && [ "$2" = install ]; then
+  [ -z "${HOMEBREW_BUNDLE_INSTALL_CLEANUP+x}${HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+x}" ] || exit 1
+fi
 if [ "$1" = --version ]; then echo 'Homebrew test'; fi
 STUB
 chmod +x "$stub_brew"
@@ -69,7 +76,7 @@ for value in bundle check --no-upgrade "--file=$REPO_ROOT/Brewfile" auto-update=
   has_argument "$value" || fail "packages check did not pass $value"
 done
 env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages install apps
-for value in bundle install --no-upgrade "--file=$REPO_ROOT/Brewfile.apps" auto-update=unset; do
+for value in bundle install --no-upgrade "--file=$REPO_ROOT/Brewfile.apps" auto-update=unset "bin=$TEST_ROOT/brew-prefix/bin"; do
   has_argument "$value" || fail "packages install apps did not pass $value"
 done
 if has_argument check; then fail 'packages install ran a check'; fi
@@ -82,6 +89,32 @@ if env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" "$devsetup" packages check 
   fail 'packages check passed without Homebrew'
 fi
 grep -q 'devsetup bootstrap' "$TEST_ROOT/error" || fail 'a missing Homebrew does not point to bootstrap'
+
+echo 'scenario: installing one package group cannot clean up the rest of the Mac'
+for group in base apps; do
+  env BREW="$stub_brew" HOMEBREW_BUNDLE_INSTALL_CLEANUP=1 HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=1 \
+    "$devsetup" packages install "$group" || fail "inherited cleanup reached Bundle for $group"
+done
+for config in "$HOME/.homebrew" "$TEST_ROOT/brew-prefix/etc/homebrew" "$TEST_ROOT/user config/homebrew"; do
+  mkdir -p "$config"
+  printf 'HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=1\n' > "$config/brew.env"
+  : > "$DEVSETUP_TEST_ARGS"
+  (
+    if [[ "$config" == "$TEST_ROOT/user config/homebrew" ]]; then export XDG_CONFIG_HOME="$TEST_ROOT/user config"; fi
+    if BREW="$stub_brew" "$devsetup" packages install > "$TEST_ROOT/error" 2>&1; then fail "accepted cleanup from $config"; fi
+    grep -Fq "$config/brew.env" "$TEST_ROOT/error" || fail 'missing cleanup setting location'
+    [[ ! -s "$DEVSETUP_TEST_ARGS" ]] || fail 'unsafe install reached Bundle'
+    echo 'HOMEBREW_BUNDLE_INSTALL_CLEANUP=false' > "$config/brew.env"
+    BREW="$stub_brew" "$devsetup" packages install || fail 'rejected disabled cleanup'
+  )
+  rm "$config/brew.env"
+done
+
+for setting in 'false\r\n' '0\nHOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+=0\n'; do
+  printf 'HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=%b' "$setting" > "$HOME/.homebrew/brew.env"
+  if BREW="$stub_brew" "$devsetup" packages install >/dev/null 2>&1; then fail 'accepted ambiguous cleanup value'; fi
+done
+rm "$HOME/.homebrew/brew.env"
 
 echo 'scenario: unsupported platforms stop before setup even with Homebrew installed'
 platform_bin="$TEST_ROOT/platform-bin"
@@ -689,6 +722,7 @@ cat > "$prefix/bin/brew" <<STUB
 case "\$1" in
   shellenv) echo 'export PATH="$prefix/bin\${PATH+:\$PATH}";' ;;
   --version) echo 'Homebrew test' ;;
+  --prefix) echo '$prefix' ;;
   bundle)
     if [ "\$2" = install ]; then printf '%s\n' "\$@" > "\$DEVSETUP_TEST_ARGS"; fi
     exit 0 ;;

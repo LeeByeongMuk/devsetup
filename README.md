@@ -38,6 +38,7 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파�
 ## 선택 앱과 기기별 설정
 
 - 앱·글꼴·VS Code 확장 전체는 `./devsetup packages install apps`로, Ghostty 하나만 필요하면 `brew install --cask ghostty`로 설치합니다. 누락 목록은 `./devsetup packages check` 또는 `./devsetup packages check apps`로 확인하세요. 두 묶음 모두 `--no-upgrade`로 설치하며 새 패키지에 필요한 의존성은 갱신될 수 있습니다. [선택 앱 목록](Brewfile.apps)
+- 각 Brewfile은 이 Mac에서 쓸 패키지의 일부만 담습니다. 설치 시 셸에서 상속한 Bundle 자동 정리 설정은 제외합니다. [Homebrew 환경 파일](https://docs.brew.sh/Manpage#environment)에서 `HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP`이나 `HOMEBREW_BUNDLE_INSTALL_CLEANUP`을 켜 두었다면 설치가 중단됩니다. 표시된 `brew.env`의 해당 설정을 확인하세요.
 - 기기별 경로와 함수는 `~/.zprofile.local` 또는 `~/.zshrc.local`에, 기기별 런타임 버전은 mise 설정 디렉터리의 `config.local.toml`에 둡니다. 공통 설정을 수정했다면 `./devsetup diff`로 확인한 뒤 `./devsetup apply`로 반영하세요. [공통 홈 설정](home/)
 - mise 설정·데이터 경로를 바꾸려면 `~/.zshenv`에서 `MISE_CONFIG_DIR`·`MISE_DATA_DIR`를 절대 경로로 `export`하세요. `install`은 사용자 지정 경로에 활성 전역 설정이 없으면 기본 설정을 한 번 생성합니다. 기존 설치에서 경로를 바꾸면 이전 `~/.config/mise/config.toml`이 프로젝트 설정으로 읽힐 수 있습니다. `mise config ls`로 확인하고 필요하면 `MISE_IGNORED_CONFIG_PATHS`에 이전 파일 경로를 추가하세요. [mise 설정 우선순위](https://mise.jdx.dev/configuration.html#global-and-system-config)
 - `XDG_CONFIG_HOME`을 다른 경로로 지정해도 devsetup은 Git과 Ghostty 공통 설정을 `~/.config`에 적용합니다. 각 앱이 실제로 읽는 파일에 원하는 항목을 반영하세요. [Git과 Ghostty 설정 경로 확인](docs/manual-setup.md#xdg_config_home을-바꾼-경우)
