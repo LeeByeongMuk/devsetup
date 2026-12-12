@@ -242,27 +242,37 @@ discard_copy() {
   fi
 }
 
+# Work inside the original directory. Its old path may now lead elsewhere.
+discard_from_dir() (
+  cd -P -- "${1%/*}" || exit 1
+  [[ "$(stat -f '%d:%i' .)" == "$2" ]] || exit 1
+  discard_copy "./${1##*/}"
+)
+
 file_acl() { LC_ALL=C /bin/ls -bden "$1" | tail -n +2; }
 
 # cp -p drops inherited ACLs and ACLs on links. Stream a single file with
 # Apple's native metadata. Disable tar's separate NFSv4 ACL translation.
 copy_home_entry() {
-  local source="$1" copy="$2" original copied
+  local source="$1" copy="$2" original copied parent_id failed=0
   shift 2
+  parent_id="$(stat -Lf '%d:%i' "${copy%/*}")" || return 1
   original="$(file_acl "$source")" || return 1
   # macOS tar treats ._ names as AppleDouble metadata and skips the file.
   if [[ -n "$original" && "${source##*/}" != ._* ]]; then
     /usr/bin/tar --mac-metadata --no-acls --no-recursion -cf - -C "${source%/*}" -- "./${source##*/}" |
-      /usr/bin/tar --mac-metadata --no-acls --numeric-owner --same-owner -xpf - -C "${copy%/*}" "$@" || return 1
+      /usr/bin/tar --mac-metadata --no-acls --numeric-owner --same-owner -xpf - -C "${copy%/*}" "$@"
   else
-    cp -Pp "$source" "$copy" || return 1
-  fi
-  copied="$(file_acl "$copy")" || return 1
-  if [[ "$copied" != "$original" ]]; then
+    cp -Pp "$source" "$copy"
+  fi || failed=1
+  if [[ "$failed" -eq 0 ]]; then
+    [[ "$(stat -Lf '%d:%i' "${copy%/*}")" == "$parent_id" ]] || return 1
+    if copied="$(file_acl "$copy")" && [[ "$copied" == "$original" ]]; then return 0; fi
     echo "error: could not preserve the ACL on $source" >&2
-    discard_copy "$copy"
-    return 1
   fi
+  # A short write can leave a truncated file beside valid recovery copies.
+  discard_from_dir "$copy" "$parent_id"
+  return 1
 }
 
 # Save the file immediately before each possible write. After a conflict the
@@ -287,6 +297,7 @@ apply_one() {
       # Reserve the full length of YYYYMMDD-HHMMSS-000001 before writing.
       # Renaming a shorter stage could make a saved path exceed PATH_MAX.
       staging="$(private_snapshot_dir "$backups_root/.pending.XXXXXXXXXXXXX")" || return 1
+      staging_id="$(stat -f '%d:%i' "$staging")" || return 1
     fi
     saved="$staging/files/$path"
     mkdir -p "$(dirname "$saved")" || return 1
@@ -373,7 +384,7 @@ apply_targets() {
 # Work inside the verified physical directory. link(2) publishes the complete
 # file only if no editor has already created that name during an apply prompt.
 seed_vscode_keybindings() {
-  local relative_parent="${VSCODE_KEYBINDINGS%/*}" name="${VSCODE_KEYBINDINGS##*/}" parent temp
+  local relative_parent="${VSCODE_KEYBINDINGS%/*}" name="${VSCODE_KEYBINDINGS##*/}" parent temp temp_id
   parent="${destination%/}/$relative_parent"
   if [[ ! -e "$parent" && ! -L "$parent" ]]; then
     if grep -Fxq -- "$relative_parent" <<< "$preserved_paths"; then
@@ -388,10 +399,11 @@ seed_vscode_keybindings() {
     [[ "$PWD" == "$parent" ]] || fail "unsafe parent for VS Code shortcuts: $parent"
     [[ ! -e "$name" && ! -L "$name" ]] || exit 0
     temp="$(mktemp -d .devsetup-keybindings.XXXXXX)" || exit 1
-    trap 'rm -f "$temp/seed"; rmdir "$temp"' EXIT
+    temp_id="$(stat -f '%d:%i' "$temp")" || exit 1
+    trap 'discard_from_dir "$temp/seed" "$temp_id" && rmdir "$temp"' EXIT
     cp "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/keybindings.json" "$temp/seed" || exit 1
     check_parents "$destination" "$VSCODE_KEYBINDINGS"
-    [[ . -ef "$parent" ]] || fail "VS Code settings directory changed during apply: $parent"
+    [[ . -ef "$parent" && "$(stat -f '%d:%i' "$temp")" == "$temp_id" ]] || fail "VS Code settings directory changed during apply: $parent"
     if /bin/link "$temp/seed" "$name" 2>/dev/null; then
       echo yes
     elif [[ ! -e "$name" && ! -L "$name" ]]; then
@@ -437,6 +449,7 @@ matches_backup() {
 finish_backup() {
   local base name sequence=0
   [[ -n "$staging" ]] || return 0
+  [[ -n "$staging_id" && "$(stat -f '%d:%i' "$staging")" == "$staging_id" ]] || fail "backup directory changed during apply: $staging"
   if [[ -z "$modified_entries" ]]; then
     rm -r "$staging"
     return 0
@@ -459,7 +472,7 @@ finish_backup() {
 cmd_apply() {
   setup_chezmoi
   lock_home
-  local status_output staging='' result=0 interrupted=0 seed_created=''
+  local status_output staging='' staging_id='' result=0 interrupted=0 seed_created=''
   local preserved_paths='' modified_entries='' new_entries=''
   status_output="$(run_chezmoi status)"
   if [[ -z "$status_output" ]]; then
@@ -593,16 +606,18 @@ target_state() {
 }
 
 restore_entry() (
-  local path="$1" before="$2" parent="${target%/*}" name="./${target##*/}" tempdir
+  local path="$1" before="$2" parent="${target%/*}" name="./${target##*/}" tempdir temp_id
   mkdir -p "$parent"
   cd -P -- "$parent" || exit 1
   [[ "$PWD" == "$parent" ]] || fail "unsafe parent in restore: $parent"
   tempdir="$(private_snapshot_dir ./.devsetup-restore.XXXXXX)"
-  trap 'discard_copy "$tempdir/entry"; rmdir "$tempdir"' EXIT
+  temp_id="$(stat -f '%d:%i' "$tempdir")"
+  trap 'discard_from_dir "$tempdir/entry" "$temp_id" && rmdir "$tempdir"' EXIT
   # S keeps the rename from changing a symlink's destination.
   copy_home_entry "$backup_dir/files/$path" "$tempdir/entry" -s ',^.*$,entry,S' || fail "could not restore $path"
   check_parents "$destination" "$path"
-  if [[ ! . -ef "$parent" || "$(target_state "$name")" != "$before" ]]; then
+  if [[ ! . -ef "$parent" || "$(stat -f '%d:%i' "$tempdir")" != "$temp_id" ||
+        "$(target_state "$name")" != "$before" ]]; then
     fail "$path changed during restore; review it before retrying"
   fi
   if [[ "$before" == absent ]]; then

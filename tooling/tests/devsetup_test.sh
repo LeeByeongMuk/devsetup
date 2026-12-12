@@ -526,6 +526,7 @@ case "${3:-$2}" in
     case "$DEVSETUP_TEST_RACE" in
       edit) echo saved > "$DEVSETUP_HOME/.zprofile" ;;
       interrupt) kill -TERM "$PPID" ;;
+      partial) printf 'orig' > "$3"; exit 1 ;;
     esac ;;
   .devsetup-keybindings.*/seed)
     if [ "$DEVSETUP_TEST_RACE" = seed ]; then
@@ -536,7 +537,7 @@ case "${3:-$2}" in
 esac
 STUB
 chmod +x "$TEST_ROOT/apply-bin/cp"
-for race in edit interrupt seed; do
+for race in edit interrupt partial seed; do
   home="$TEST_ROOT/copy-$race"
   mkdir "$home"
   echo original > "$home/.tmux.conf"
@@ -548,6 +549,7 @@ for race in edit interrupt seed; do
   case "$race" in
     edit) [[ "$(cat "$home/.zprofile")" == saved ]] || fail 'apply erased an edit during backup' ;;
     interrupt) [[ "$code" == 143 && "$(cat "$home/.zprofile")" == original ]] || fail 'apply wrote after TERM' ;;
+    partial) [[ "$(cat "$home/.zprofile")" == original ]] || fail 'apply wrote after a short copy' ;;
     seed) [[ -d "$home/moved-user" && ! -e "$home/moved-user/keybindings.json" ]] || fail 'apply seeded a moved directory' ;;
   esac
   [[ -z "$(find "$home/.local/state" -name .zprofile)" ]] || fail "apply kept an unused snapshot after $race"
@@ -720,7 +722,13 @@ cat > "$TEST_ROOT/restore-bin/cp" <<'STUB'
 #!/bin/sh
 /bin/cp "$@" || exit 1
 case "$3" in
-  */.devsetup-restore.*/entry) echo 'concurrent save' > "$DEVSETUP_HOME/.zprofile" ;;
+  */.devsetup-restore.*/entry)
+    if [ -n "${DEVSETUP_TEST_SWAP:-}" ]; then
+      mv "${3%/*}" "${3%/*}.saved" || exit 1
+      ln -s "$DEVSETUP_TEST_SWAP" "${3%/*}" || exit 1
+      exit 1
+    fi
+    echo 'concurrent save' > "$DEVSETUP_HOME/.zprofile" ;;
 esac
 STUB
 chmod +x "$TEST_ROOT/restore-bin/cp"
@@ -731,6 +739,15 @@ for state in existing absent; do
   grep -Fq '.zprofile changed during restore' "$TEST_ROOT/restore.out" || fail 'restore did not identify the edited file'
   [[ "$(cat "$home/.zprofile")" == 'concurrent save' ]] || fail 'restore erased a concurrent save'
 done
+
+echo 'scenario: failed restore cleanup cannot follow a replacement directory link'
+mkdir "$TEST_ROOT/other-dir"
+echo unrelated > "$TEST_ROOT/other-dir/entry"
+if env PATH="$TEST_ROOT/restore-bin:$clean_path" DEVSETUP_HOME="$home" DEVSETUP_TEST_SWAP="$TEST_ROOT/other-dir" \
+    "$devsetup" restore > "$TEST_ROOT/restore.out" 2>&1; then fail 'restore accepted a directory swap'; fi
+[[ -n "$(find "$home" -type l -name '.devsetup-restore.*')" ]] || fail 'the fixture never replaced the directory'
+[[ "$(cat "$TEST_ROOT/other-dir/entry")" == unrelated ]] || fail 'restore cleanup followed a directory link'
+[[ "$(cat "$home/.zprofile")" == 'concurrent save' ]] || fail 'restore replaced the home file after a swap'
 
 echo 'scenario: an explicit legacy backup in the local state directory remains usable'
 home="$TEST_ROOT/legacy"
