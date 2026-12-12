@@ -245,6 +245,17 @@ run_home() {
 keybindings='Library/Application Support/Code/User/keybindings.json'
 managed=(.zprofile .zshrc .tmux.conf .config/ghostty/config.ghostty .config/mise/config.toml .config/git/ignore "$keybindings")
 
+echo 'scenario: a permissive umask cannot expose writable startup files'
+for mask in 000 077; do
+  home="$TEST_ROOT/mask-$mask"
+  mkdir "$home"
+  (umask "$mask"; run_home apply < /dev/null > /dev/null) || fail "apply failed under umask $mask"
+  if [[ "$mask" == 000 ]]; then file_mode=644; dir_mode=755; else file_mode=600; dir_mode=700; fi
+  [[ "$(mode_of "$home/.zshrc")" == "$file_mode" && "$(mode_of "$home/.config")" == "$dir_mode" ]] \
+    || fail "wrong startup file or directory permissions under umask $mask"
+  [[ -z "$(umask "$mask"; run_home status)" ]] || fail "status disagreed with apply under umask $mask"
+done
+
 echo "scenario: an empty home is filled once and then has nothing left to change ($("$real_chezmoi" --version | cut -d, -f1))"
 home="$TEST_ROOT/empty home"
 mkdir "$home"
