@@ -73,6 +73,14 @@ for flags in -lic -ic; do
   fi
 done
 
+echo 'scenario: non-interactive login shells run mise shims ahead of Homebrew'
+mkdir -p "$home/.local/share/mise/shims"
+stub "$home/.local/share/mise/shims/node" 'echo node-shim'
+stub "$prefix/bin/node" 'exit 1'
+output="$(start_zsh -lc '[[ ${LOCAL_PROFILE-} == read && -z ${LOCAL_RC-} ]] && node')" || fail 'zsh -lc failed to run Node using only the login profile'
+[[ ! -s "$TEST_ROOT/stderr" ]] || fail 'zsh -lc wrote errors'
+[[ "$output" == node-shim ]] || fail 'zsh -lc did not use the Node shim'
+
 echo 'scenario: a terminal opened from a login environment does not repeat PATH entries'
 output="$(start_zsh -lic 'zsh -ic "print -r -- PATH=\$PATH"')" || fail 'the nested shell did not start'
 [[ ! -s "$TEST_ROOT/stderr" ]] || fail "the nested shell wrote errors: $(head -n 3 "$TEST_ROOT/stderr")"

@@ -603,6 +603,7 @@ run_in_target_home() (
     environment=(-i "HOME=$destination" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}" "TERM=${TERM:-xterm-256color}")
     if [[ -n "${HOMEBREW_PREFIX:-}" ]]; then environment+=("HOMEBREW_PREFIX=$HOMEBREW_PREFIX"); fi
     if [[ "$destination" -ef "$HOME" ]]; then
+      if [[ -n "${ZDOTDIR+x}" ]]; then environment+=("ZDOTDIR=$ZDOTDIR"); fi
       # Keep the same config search paths when starting with a fresh PATH.
       for name in ${!XDG_@} ${!MISE_@}; do
         case "$name" in
@@ -614,7 +615,7 @@ run_in_target_home() (
     fi
   else
     # Start the target shell outside any mise environment selected by the caller.
-    unset ZDOTDIR MISE_ENV
+    unset MISE_ENV
     # Any tool selected by "mise shell" can otherwise be installed here.
     for name in ${!MISE_@}; do
       if [[ "$name" == MISE_*_VERSION ]]; then unset "$name"; fi
@@ -622,6 +623,7 @@ run_in_target_home() (
     for name in ${!__MISE_@}; do unset "$name"; done
     if [[ ! "$destination" -ef "$HOME" ]]; then
       # A separate target home must not install into the invoking user's store.
+      unset ZDOTDIR
       for name in ${!XDG_@} ${!MISE_@}; do unset "$name"; done
     fi
   fi
@@ -647,9 +649,12 @@ cmd_doctor() {
   fi
 
   errors="$(mktemp "${TMPDIR:-/tmp}/devsetup-doctor.XXXXXX")"
-  for mode in -lic -ic; do
-    label="login shell"
-    [[ "$mode" == -lic ]] || label="non-login interactive shell"
+  for mode in -lic -ic -lc; do
+    case "$mode" in
+      -lic) label="login shell" ;;
+      -ic) label="non-login interactive shell" ;;
+      -lc) label="non-interactive login shell" ;;
+    esac
     if ! output="$(run_in_target_home -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 zsh "$mode" '
       [[ "$PWD" -ef "$HOME" ]] || cd -- "$HOME" || exit 1
       print -r -- "path=${(j.:.)path}"
@@ -687,11 +692,14 @@ cmd_doctor() {
         fi
       done
     fi
-    local_bin_count="$(grep '^path=' <<< "$output" | tr ':' '\n' | sed 's/^path=//' | grep -c -x -F "$destination/.local/bin" || true)"
-    if [[ "$local_bin_count" == 1 ]]; then
-      ok "$label has ~/.local/bin on PATH once"
-    else
-      bad "$label has ~/.local/bin on PATH $local_bin_count times"
+    # Only the interactive .zshrc adds ~/.local/bin.
+    if [[ "$mode" != -lc ]]; then
+      local_bin_count="$(grep '^path=' <<< "$output" | tr ':' '\n' | sed 's/^path=//' | grep -c -x -F "$destination/.local/bin" || true)"
+      if [[ "$local_bin_count" == 1 ]]; then
+        ok "$label has ~/.local/bin on PATH once"
+      else
+        bad "$label has ~/.local/bin on PATH $local_bin_count times"
+      fi
     fi
     if [[ -s "$errors" ]]; then
       bad "$label writes errors while starting"

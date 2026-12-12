@@ -21,6 +21,9 @@ config="${config/#\~\//$tilde_home/}"
 layout=custom
 [[ "${config:a}" != "${managed:a}" ]] || layout=default
 if [[ "$1" == --layout ]]; then
+  if (( ${+ZDOTDIR} )) && [[ ! "$ZDOTDIR" -ef "$HOME" ]]; then
+    print -u2 -r -- 'Note: ZDOTDIR selects a different startup directory. Check that its .zprofile and .zshrc load the managed files in your home.'
+  fi
   if [[ "$config_home" == /* && "${config_home:A}" != "${default_config_home:A}" ]]; then
     print -u2 -r -- 'Note: devsetup manages ~/.config/git/ignore and ~/.config/ghostty/config.ghostty. With a custom XDG_CONFIG_HOME, check the active files as described in docs/manual-setup.md.'
   fi

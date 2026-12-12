@@ -10,7 +10,7 @@ devsetup="$REPO_ROOT/devsetup"
 bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
-unset CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER
+unset CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER ZDOTDIR
 for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
 export HOME="$TEST_ROOT/caller-home"
 mkdir "$HOME"
@@ -764,11 +764,21 @@ run_doctor() {
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor failed on an applied home: $(grep '^error' "$TEST_ROOT/doctor.out" | head -n 3)"
 grep -q '^ok: non-login interactive shell finds tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check tmux in a non-login shell'
 grep -q '^ok: login shell has ~/.local/bin on PATH once$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check ~/.local/bin'
+shell_labels=('login shell' 'non-login interactive shell' 'non-interactive login shell')
 for tool in node pnpm java; do
-  for label in 'login shell' 'non-login interactive shell'; do
+  for label in "${shell_labels[@]}"; do
     grep -Fxq "ok: $label runs the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool in $label"
   done
 done
+
+echo 'scenario: a custom startup directory is honored only for its own home'
+mkdir "$TEST_ROOT/zsh-config"
+if HOME="$home" ZDOTDIR="$TEST_ROOT/zsh-config" run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then
+  fail 'doctor ignored the active ZDOTDIR'
+fi
+grep -Fq 'ZDOTDIR' "$TEST_ROOT/doctor.out" || fail 'doctor did not explain the startup directory mismatch'
+echo 'exit 71' > "$TEST_ROOT/zsh-config/.zshenv"
+ZDOTDIR="$TEST_ROOT/zsh-config" run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'another home inherited ZDOTDIR'
 
 echo 'scenario: install sets up the base group and checks runtimes from the destination home'
 install_home="$TEST_ROOT/install home"
@@ -906,7 +916,7 @@ mv "$home/test-runtimes/java" "$prefix/bin/java"
 printf '#!/bin/sh\nexit 1\n' > "$home/test-runtimes/pnpm"
 if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed with broken runtimes'; fi
 for tool in pnpm java; do
-  for label in 'login shell' 'non-login interactive shell'; do
+  for label in "${shell_labels[@]}"; do
     grep -Fq "error: $label could not run the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed a broken $tool in $label"
   done
 done
@@ -924,6 +934,12 @@ if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a shado
 grep -Fq 'error: non-login interactive shell could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed the shadowed node'
 grep -Fqx 'ok: login shell runs the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor rejected the unaffected login shell'
 rm "$home/.zshrc.local"
+echo 'scenario: a login profile can shadow Node before interactive activation'
+printf '%s\n' 'path=("$HOME/test-shadow" $path)' > "$home/.zprofile.local"
+if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor ignored a shadowed login shim'; fi
+grep -Fq 'error: non-interactive login shell could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed the shadowed login shim'
+grep -Fqx 'ok: login shell runs the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'interactive activation did not take precedence'
+rm "$home/.zprofile.local"
 rm "$prefix/bin/tmux"
 if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without tmux'; fi
 grep -q '^error: non-login interactive shell does not find tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing tmux'
