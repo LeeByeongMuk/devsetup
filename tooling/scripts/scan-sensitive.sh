@@ -64,7 +64,7 @@ search() {
   local start status
   for ((start=0; start<${#scan_paths[@]}; start+=128)); do
     status=0
-    rg --no-config --files-with-matches --hidden --glob '!.git' "$@" -- "${scan_paths[@]:start:128}" || status=$?
+    rg --no-config --text --files-with-matches --hidden --glob '!.git' "$@" -- "${scan_paths[@]:start:128}" || status=$?
     [[ "$status" -le 1 ]] || { echo "error: the scan could not run" >&2; exit 2; }
   done
 }
@@ -74,7 +74,7 @@ search_except() {
   local pattern="$1" allowed="$2" file matches
   search --null --regexp "$pattern" > "$file_list" || exit 2
   while IFS= read -r -d '' file; do
-    matches="$(rg --no-config --only-matching --no-filename --no-line-number --regexp "$pattern" -- "$file")" || exit 2
+    matches="$(rg --no-config --text --only-matching --no-filename --no-line-number --regexp "$pattern" -- "$file")" || exit 2
     if grep -Evq -- "$allowed" <<< "$matches"; then
       printf '%s\n' "$file"
     fi
@@ -82,14 +82,26 @@ search_except() {
   return 0
 }
 
-# Include chezmoi source names as well as the resulting dotfiles.
-files="$(find "$root" -name .git -prune -o \( -type f -o -type l \) \( \
-  \( -name '.env' -o -name '.env.*' -o -name 'dot_env' -o -name 'dot_env.*' -o -name 'private_dot_env' -o -name 'private_dot_env.*' \) \
-     ! -name '*.example' ! -name '*.sample' ! -name '*.template' \
-  -o -name 'auth.json' -o -name 'private_auth.json' -o -name 'credentials.json' -o -name 'private_credentials.json' \
-  -o -name 'cookies.json' -o -name 'private_cookies.json' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' \
-  -o -path '*/.aws/credentials' -o -path '*dot_aws/private_credentials' -o -path '*dot_aws/credentials' \
-  \) -print)"
+# Check even ignored files. Keep the sample exceptions as narrow as .gitignore.
+sensitive_names() {
+  local file name
+  find "$root" -name .git -prune -o \( -type f -o -type l \) -print0 |
+  while IFS= read -r -d '' file; do
+    name="${file##*/}"
+    name="${name#private_}"
+    case "$name" in
+      .env.example|.env.sample|.env.template|dot_env.example|dot_env.sample|dot_env.template) continue ;;
+    esac
+    # chezmoi renders a .tmpl source to the same credential file.
+    case "${name%.tmpl}" in
+      .env|.env.*|dot_env|dot_env.*|auth.json|credentials.json|cookies.json|*.pem|*.key|*.p12) ;;
+      credentials) [[ "${file%/*}" == */.aws || "${file%/*}" == *dot_aws ]] || continue ;;
+      *) continue ;;
+    esac
+    printf '%s\n' "$file"
+  done
+}
+files="$(sensitive_names)"
 report "file names that usually hold secrets" "$files"
 
 files="$(search --regexp '(\bsk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN (RSA |DSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----)')"

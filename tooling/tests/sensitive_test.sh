@@ -55,15 +55,29 @@ if [[ ${#account} -ge 4 ]]; then
   expect_hit 'the local account name' "owner = $account"
 fi
 
+echo 'scenario: a NUL byte does not hide values in an unpacked tree'
+printf 'header\0owner=some.person%sexample.org\n' "$at" > "$root/docs/binary"
+if "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then fail 'a value after a NUL was skipped'; fi
+grep -Fqx '  docs/binary' "$TEST_ROOT/out" || fail 'the binary file was not named'
+! grep -Fq 'some.person' "$TEST_ROOT/out" || fail 'the binary file contents were printed'
+rm "$root/docs/binary"
+
 echo 'scenario: a file name that usually holds secrets is reported'
-mkdir -p "$root/home/private_dot_aws"
-for path in credentials.json .env.local home/private_dot_env home/private_dot_aws/private_credentials; do
-  : > "$root/$path"
-  if "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then fail "$path was not reported"; fi
-  grep -Fqx "  $path" "$TEST_ROOT/out" || fail 'the secret-bearing file was not named'
+mkdir -p "$root/home/private_dot_aws" "$root/home/dot_aws" "$root/.aws"
+sensitive_paths=(
+  credentials.json .env.local .env.production.sample home/private_dot_env
+  home/dot_env.work.template home/private_dot_env.work.example
+  .aws/credentials home/dot_aws/credentials.tmpl home/private_credentials.json.tmpl
+  home/private_dot_aws/private_credentials home/private_dot_aws/private_credentials.tmpl
+  home/private_auth.json.tmpl home/credentials.json.tmpl home/private_cookies.json home/signing.key.tmpl
+)
+for path in "${sensitive_paths[@]}"; do : > "$root/$path"; done
+if "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then fail 'sensitive file names were skipped'; fi
+for path in "${sensitive_paths[@]}"; do
+  grep -Fqx "  $path" "$TEST_ROOT/out" || fail "$path was not reported"
   rm "$root/$path"
 done
-touch "$root/.env.example" "$root/home/private_dot_env.sample"
+touch "$root/.env.example" "$root/home/dot_env.template" "$root/home/private_dot_env.sample"
 
 echo 'scenario: hidden files are scanned and Git internals are not'
 printf '%s\n' "path=${users_dir}/someone" > "$root/.hidden-config"
@@ -76,7 +90,13 @@ rm "$root/.git"
 echo 'scenario: ignore rules apply only to untracked file contents'
 git -C "$root" init -q
 mkdir "$root/.vscode"
-printf '.vscode/\n' > "$root/.gitignore"
+cp "$REPO_ROOT/.gitignore" "$root/.gitignore"
+for path in "${sensitive_paths[@]}"; do
+  git -C "$root" check-ignore -q -- "$path" || fail "Git did not ignore $path"
+done
+for path in .env.example home/dot_env.template home/private_dot_env.sample; do
+  if git -C "$root" check-ignore -q -- "$path"; then fail "Git ignored $path"; fi
+done
 tracked="$root/.vscode/settings with spaces.json"
 printf 'contact=some.person%sexample.org\n' "$at" > "$tracked"
 "$scan" "$root" > /dev/null || fail 'ignored local editor settings were scanned'
