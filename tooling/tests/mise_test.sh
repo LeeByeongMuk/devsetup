@@ -22,11 +22,11 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 # A separate home keeps the real tools and settings out of the result, and
 # offline mode keeps mise from fetching version lists.
 home="$TEST_ROOT/home"
-mkdir -p "$home/.config/mise" "$home/plain" "$home/web/src" "$home/npm-app" "$home/pinned-pm"
+mkdir -p "$home/.config/mise" "$home/plain" "$home/web/src" "$home/npm-app/src" "$home/pinned-pm"
 cp "$config" "$home/.config/mise/config.toml"
 printf '24\n' > "$home/web/.nvmrc"
 printf '%s\n' '{"name":"web","packageManager":"pnpm@10.32.1"}' > "$home/web/package.json"
-printf '26.13.1\n' > "$home/npm-app/.nvmrc"
+printf '26.13.1\n' > "$home/npm-app/.node-version"
 printf '%s\n' '{"name":"npm-app","packageManager":"npm@11.20.0"}' > "$home/npm-app/package.json"
 printf '%s\n' '{"name":"pinned-pm","packageManager":"pnpm@8.6.5"}' > "$home/pinned-pm/package.json"
 
@@ -45,13 +45,64 @@ echo 'scenario: a directory that declares nothing gets the LTS defaults'
 expect node plain "lts $home/.config/mise/config.toml"
 expect java plain "lts $home/.config/mise/config.toml"
 
-echo 'scenario: .nvmrc and packageManager select the project versions, also in a subdirectory'
+echo 'scenario: .nvmrc, .node-version and packageManager select the project versions, also in a subdirectory'
 expect node web "24 $home/web/.nvmrc"
 expect pnpm web "10.32.1 $home/web/package.json"
 expect node web/src "24 $home/web/.nvmrc"
 expect pnpm web/src "10.32.1 $home/web/package.json"
-expect node npm-app "26.13.1 $home/npm-app/.nvmrc"
+expect node npm-app "26.13.1 $home/npm-app/.node-version"
 expect npm npm-app "11.20.0 $home/npm-app/package.json"
+expect node npm-app/src "26.13.1 $home/npm-app/.node-version"
+expect npm npm-app/src "11.20.0 $home/npm-app/package.json"
+
+echo 'scenario: login shims and interactive activation select the project tools for Git hooks'
+(
+  # Register local executables so neither shell needs a tool download.
+  cd "$home/web/src"
+  prefix="$TEST_ROOT/brew"
+  mkdir -p "$prefix/bin"
+  ln -s "$mise_bin" "$prefix/bin/mise"
+  cat > "$prefix/bin/brew" <<'BREW'
+#!/bin/sh
+echo 'export PATH="$HOMEBREW_PREFIX/bin:$PATH"'
+BREW
+  chmod +x "$prefix/bin/brew"
+  cp "$REPO_ROOT/home/dot_zprofile" "$home/.zprofile"
+  cp "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc"
+  project_env=(env -i HOME="$home" HOMEBREW_PREFIX="$prefix" PATH=/usr/bin:/bin:/usr/sbin:/sbin TERM=dumb
+    MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null)
+  for spec in pnpm@10.32.1 node@24.11.0; do
+    tool="${spec%@*}"
+    target="$TEST_ROOT/$spec"
+    bin="$target"
+    [[ "$tool" != node ]] || bin="$target/bin"
+    mkdir -p "$bin"
+    printf '#!/bin/sh\necho %s\n' "$spec" > "$bin/$tool"
+    chmod +x "$bin/$tool"
+    "${project_env[@]}" "$mise_bin" link "$spec" "$target"
+  done
+  "${project_env[@]}" "$mise_bin" reshim
+  "${project_env[@]}" git init --quiet --template= ..
+  mkdir -p ../.git/hooks
+  cat > ../.git/hooks/pre-commit <<'HOOK'
+#!/bin/sh
+set -e
+for tool in node pnpm; do
+  case "$(command -v "$tool")" in "$HOME"/*) "$tool" --version ;; *) exit 1 ;; esac
+done > .git/versions
+HOOK
+  chmod +x ../.git/hooks/pre-commit
+  for mode in -lc -ic; do
+    : > ../.git/versions
+    "${project_env[@]}" zsh "$mode" 'git hook run pre-commit' || fail "Git hook failed in zsh $mode"
+    [[ "$(cat ../.git/versions)" == $'node@24.11.0\npnpm@10.32.1' ]] || fail "wrong Git hook tool versions in zsh $mode"
+  done
+)
+
+echo 'scenario: a project-local override takes precedence over .nvmrc in subdirectories'
+printf '[tools]\nnode = "26.13.1"\n' > "$home/web/mise.local.toml"
+expect node web/src "26.13.1 $home/web/mise.local.toml"
+expect pnpm web/src "10.32.1 $home/web/package.json"
 
 echo 'scenario: a project that pins only the package manager keeps the Node default'
 expect node pinned-pm "lts $home/.config/mise/config.toml"
