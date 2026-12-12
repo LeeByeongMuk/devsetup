@@ -32,16 +32,19 @@ if [[ "$1" == --layout ]]; then
   exit 0
 fi
 
+active_configs() {
+  "$1" config ls --json | jq -j '.[] | .path, "\u0000"'
+}
+
 seed_mise_config() {
-  local mise_bin="$1" source_config="$2"
+  local mise_bin="$1" source_config="$2" loaded file
   [[ "$layout" == custom && ! -e "$config" && ! -L "$config" ]] || return 0
   if [[ -z "$global_file" ]]; then
     local -a entries=("${config:h}"/*(DN[1]))
     if (( ${#entries} )); then
       # Ask mise which files are active in this profile. A backup or an
       # inactive config.<env>.toml can share the same directory.
-      local loaded file
-      loaded="$("$mise_bin" config ls --json | jq -j '.[] | .path, "\u0000"')" || return 1
+      loaded="$(active_configs "$mise_bin")" || return 1
       for file in "${(@0)loaded}"; do
         [[ -n "$file" ]] || continue
         if [[ "${file:h}" -ef "${config:h}" || "${file:a}" == "${config:h:a}/conf.d/"* ]]; then
@@ -60,7 +63,18 @@ seed_mise_config() {
   temp="$(mktemp "${config:h}/.devsetup-mise.XXXXXX")"
   {
     cat -- "$source_config" > "$temp"
-    /bin/link "$temp" "$config" || [[ -f "$config" ]]
+    if /bin/link "$temp" "$config"; then
+      # Let mise resolve ignored paths, profiles and globs. Other active
+      # files can still provide all required tools, so only report a note.
+      if loaded="$(active_configs "$mise_bin")"; then
+        for file in "${(@0)loaded}"; do
+          [[ ! "$file" -ef "$config" ]] || return 0
+        done
+        print -u2 -r -- "Note: mise did not load $config. Check mise config ls and MISE_IGNORED_CONFIG_PATHS."
+      fi
+    else
+      [[ -f "$config" ]] || return 1
+    fi
   } always {
     rm -f -- "$temp"
   }

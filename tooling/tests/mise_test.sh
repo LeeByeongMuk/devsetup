@@ -150,6 +150,14 @@ cmp -s "$TEST_ROOT/seed.toml" "$explicit_config" || fail 'wrong config file for 
 (cd "$seed_home" && "${explicit_env[@]}" "$mise_bin" config ls --json) | jq -e --arg path "$explicit_config" 'any(.[]; .path == $path)' >/dev/null \
   || fail 'mise did not load the seeded global config'
 
+echo 'scenario: a newly seeded but ignored config produces an advisory'
+ignored="$seed_home/ignored/global.toml"
+env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_GLOBAL_CONFIG_FILE="$ignored" \
+  MISE_IGNORED_CONFIG_PATHS="${ignored%/*}" /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" \
+  "$mise_bin" "$TEST_ROOT/seed.toml" 2>"$TEST_ROOT/ignored.err"
+grep -Fq "mise did not load $ignored" "$TEST_ROOT/ignored.err" || fail 'missing ignored config guidance'
+cmp -s "$TEST_ROOT/seed.toml" "$ignored" || fail 'ignored seed was removed or changed'
+
 echo 'scenario: only active custom mise configs prevent the initial seed'
 run_seed() {
   env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_CONFIG_DIR="$1" MISE_ENV="${2:-}" \
