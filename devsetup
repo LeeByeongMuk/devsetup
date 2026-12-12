@@ -131,7 +131,8 @@ setup_chezmoi() {
   chezmoi="$(find_tool chezmoi "${CHEZMOI_BIN:-}")" || fail "chezmoi is not installed; run ./devsetup packages install"
   # A config at the default location can shadow an alternate global config as
   # a project file. Only manage the default directory when mise uses it.
-  mise_layout="$(run_in_target_home /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout)"
+  # A read in .zshenv must not consume answers meant for apply.
+  mise_layout="$(run_in_target_home /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout </dev/null)"
   mise_layout="${mise_layout##*$'\n'}"
   [[ "$mise_layout" == default || "$mise_layout" == custom ]] || fail 'could not resolve the mise configuration for the target home'
   ( umask 077; mkdir -p "$state_root/chezmoi" )
@@ -183,7 +184,7 @@ run_chezmoi() {
 # Save the file immediately before each possible write. After a conflict the
 # caller may wait for an answer while an editor changes this or a later file.
 apply_one() {
-  local target="$1" path="$2" option="$3" kind=new mode=- saved='' code=0 error
+  local target="$1" path="$2" option="$3" kind=new mode=- saved='' code=0 error changed=0
   conflict=0
   ( check_parents "$destination" "$path" ) || return 1
   if [[ ! -d "${target%/*}" ]]; then
@@ -216,22 +217,28 @@ apply_one() {
   fi
 
   error="$(chezmoi_cli apply --recursive=false "$option" -- "$target" 2>&1)" || code=$?
-  # An unresolved chezmoi conflict returns 1 without changing the target or
-  # printing a diagnostic. Drop this copy and take a fresh one on overwrite.
-  if [[ "$option" == --error-on-conflict && "$code" -eq 1 && -z "$error" ]]; then
-    conflict=1
-    code=0
-  fi
   if [[ -n "$saved" ]]; then
-    if [[ "$conflict" -eq 1 ]] || matches_backup "$kind" "$mode" "$saved" "$target"; then
-      rm -f "$saved" || return 1
+    if matches_backup "$kind" "$mode" "$saved" "$target"; then
+      # cp -p also copies Finder's Locked flag. Unlock only the disposable copy.
+      if ! rm -f "$saved" 2>/dev/null; then
+        chflags -h nouchg,nouappnd "$saved" || return 1
+        rm -f "$saved" || return 1
+      fi
     else
       # Even a failed apply can have written the target before reporting an error.
+      changed=1
       modified_entries+="$kind"$'\t'"$mode"$'\t'"$path"$'\n'
     fi
-  elif [[ "$conflict" -eq 0 && ( -e "$target" || -L "$target" ) ]]; then
+  elif [[ -e "$target" || -L "$target" ]]; then
+    changed=1
     new_entries+="new"$'\t-'$'\t'"$path"$'\n'
   fi
+  # Only an unchanged target can be an unanswered conflict.
+  if [[ "$option" == --error-on-conflict && "$code" -eq 1 && -z "$error" && "$changed" -eq 0 ]]; then
+    conflict=1
+    return 0
+  fi
+  if [[ "$code" -ne 0 && -z "$error" ]]; then error="error: chezmoi apply failed for $path"; fi
   [[ -z "$error" ]] || printf '%s\n' "$error" >&2
   return "$code"
 }

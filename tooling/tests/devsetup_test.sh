@@ -352,6 +352,8 @@ home="$TEST_ROOT/mixed"
 mkdir "$home"
 echo 'original tmux' > "$home/.tmux.conf"
 echo 'original zshrc' > "$home/.zshrc"
+# Probing the layout must leave both answers for the conflict prompts.
+echo 'read -r unused || true' > "$home/.zshenv"
 printf 'skip\noverwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'mixed skip and overwrite failed'
 [[ "$(cat "$home/.tmux.conf")" == 'original tmux' ]] || fail 'apply changed a skipped file'
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail 'apply missed the accepted change'
@@ -369,6 +371,19 @@ echo 'untouched after partial apply' > "$home/.zshrc"
 run_home restore > /dev/null
 [[ "$(cat "$home/.tmux.conf")" == 'edit after skip' ]] || fail 'partial apply lost the original file'
 [[ "$(cat "$home/.zshrc")" == 'untouched after partial apply' ]] || fail 'restore changed the unanswered file'
+
+echo 'scenario: a locked file can be skipped without leaving a pending backup'
+(
+  home="$TEST_ROOT/locked"
+  mkdir "$home"
+  echo 'locked' > "$home/.zshrc"
+  trap 'chflags -R nouchg "$home"' EXIT
+  chflags uchg "$home/.zshrc"
+  printf 'skip\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'could not skip a locked file'
+  [[ "$(cat "$home/.zshrc")" == locked && "$(stat -f %Sf "$home/.zshrc")" == *uchg* ]] || fail 'skip changed the locked original'
+  output="$(run_home backups 2>&1)"
+  [[ -z "$output" ]] || fail 'skip left a backup for a locked file'
+)
 
 echo 'scenario: an apply error after writing still preserves the original'
 home="$TEST_ROOT/write-error"
@@ -393,6 +408,28 @@ if printf 'overwrite\n' | env DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local
 cmp -s "$REPO_ROOT/home/dot_zprofile" "$home/.zprofile" || fail 'fixture failed to write the profile'
 run_home restore > /dev/null
 [[ "$(cat "$home/.zprofile")" == 'original profile' ]] || fail 'restore lost the original after a write error'
+
+echo 'scenario: a silent error after writing is not a conflict'
+cat > "$TEST_ROOT/silent-error" <<'STUB'
+#!/bin/sh
+for arg do
+  [ "$arg" != apply ] || applying=1
+  last=$arg
+done
+if [ "${applying:-}" = 1 ] && [ "${last##*/}" = .zprofile ]; then
+  echo 'partial write' > "$last"
+  exit 1
+fi
+exec "$DEVSETUP_TEST_CHEZMOI" "$@"
+STUB
+chmod +x "$TEST_ROOT/silent-error"
+echo 'latest profile' > "$home/.zprofile"
+if printf 'skip\n' | env DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" \
+    CHEZMOI_BIN="$TEST_ROOT/silent-error" DEVSETUP_TEST_CHEZMOI="$real_chezmoi" \
+    "$devsetup" apply > "$TEST_ROOT/apply.out" 2>&1; then fail 'apply treated a failed write as a skip'; fi
+grep -Fq 'chezmoi apply failed for .zprofile' "$TEST_ROOT/apply.out" || fail 'missing error for a silent write failure'
+run_home restore > /dev/null
+[[ "$(cat "$home/.zprofile")" == 'latest profile' ]] || fail 'silent failure discarded the original'
 
 echo 'scenario: apply preserves a directory occupying a managed file path'
 home="$TEST_ROOT/leaf-directory"
