@@ -32,6 +32,7 @@ echo 'scenario: ordinary text, placeholders and the home/ source directory pass'
   printf '%s\n' 'Read "$REPO_ROOT/home/dot_zshrc" and ./home/dot_zprofile.'
   printf '%s\n' 'See https://example.com/tree/main/home/dot_zshrc for the layout.'
   printf '%s\n' "Clone with git${at}github.com${colon}owner/repo.git or https://github.com/$(id -un)/repo."
+  printf '%s\n' "ssh://git${at}example.org/owner/repo.git"
   printf '%s\n' 'Tools: node@lts, pnpm@10.32.1, npm:prettier@3.2.1, task-workflow-configuration-guide.'
 } > "$root/docs/clean.md"
 "$scan" "$root" > /dev/null || fail 'a clean tree was rejected'
@@ -63,6 +64,7 @@ expect_hit 'a home path in a URL' "file://${users_dir}/someone/notes.txt"
 expect_hit 'a Linux home path' "export WORK=/ho""me/someone/work"
 expect_hit 'a mail address' "contact some.person${at}example.org"
 expect_hit 'a mail address under inherited tracing' "some.person${at}example.org" env SHELLOPTS=xtrace
+expect_hit 'mail addressed to a Git account' "mailto:git${at}example.org"
 expect_hit 'an address with a port' "http${colon}//build.example.org${colon}8080/job"
 expect_hit 'a GitHub token' "token gh""p_$(printf 'a%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24)"
 expect_hit 'an API key' "key s""k-$(printf 'b%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24)"
@@ -73,6 +75,19 @@ account="$(id -un)"
 if [[ ${#account} -ge 4 ]]; then
   expect_hit 'the local account name' "owner = $account"
 fi
+
+echo 'scenario: only a complete GitHub owner name is exempt'
+(
+  mkdir "$TEST_ROOT/bin"
+  printf '%s\n' '#!/bin/sh' 'echo dev.user' > "$TEST_ROOT/bin/id"
+  chmod +x "$TEST_ROOT/bin/id"
+  export PATH="$TEST_ROOT/bin:$PATH"
+  printf '%s\n' 'devXuser https://github.com/dev.user/repo' > "$root/docs/owner"
+  "$scan" "$root" > /dev/null || fail 'the account name was treated as a regular expression'
+  rm "$root/docs/owner"
+  expect_hit 'a different host' 'https://notgithub.com/dev.user/repo'
+  expect_hit 'a longer owner name' 'https://github.com/dev.username/repo'
+)
 
 echo 'scenario: a NUL byte does not hide values in an unpacked tree'
 printf 'header\0owner=some.person%sexample.org\n' "$at" > "$root/docs/binary"

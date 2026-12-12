@@ -203,12 +203,16 @@ report "absolute home paths; write \$HOME or ~ instead" "$files"
 # same name on purpose. Very short names would match ordinary words.
 account="$(id -un)"
 if [[ ${#account} -ge 4 ]]; then
-  files="$(search_except "(github\\.com/)?$account" "^github\\.com/$account\$")"
+  literal="$(printf '%s\n' "$account" | sed 's/[][\\.^$*+?(){}|]/\\&/g')"
+  owner="(^|[^A-Za-z0-9_./-])(https?://)?github[.]com/$literal([^A-Za-z0-9_.-]|$)"
+  files="$(search_except "$owner|$literal" "^($owner)\$")"
   report "the local account name" "$files"
 fi
 
-# An SSH remote such as git@host is not a mail address.
-files="$(search_except '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}' '^git@')"
+# Exempt SSH remotes with a repository path. A bare git mailbox is still mail.
+host='[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
+remote="(ssh://git@$host(:[0-9]+)?/|git@$host:)[^[:space:]]"
+files="$(search_except "$remote|[A-Za-z0-9._%+-]+@$host" "^$remote\$")"
 report "mail addresses" "$files"
 
 files="$(search --regexp 'https?://[^\s/]+:[0-9]{2,5}')"
