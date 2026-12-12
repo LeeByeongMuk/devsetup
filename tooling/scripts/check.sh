@@ -45,11 +45,22 @@ if command -v zsh >/dev/null 2>&1; then
 fi
 [[ "$syntax" -eq 1 ]] || ok "shell syntax"
 
-brewfile_errors="$(grep -H -n -v -E '^(#.*|[[:space:]]*|(brew|cask|vscode) "[^"]+")$' "$REPO_ROOT/Brewfile" "$REPO_ROOT/Brewfile.apps" || true)"
-if [[ -n "$brewfile_errors" ]]; then
-  bad "Brewfile lines must be brew, cask or vscode entries"
-else
+# Check the optional apps too, without evaluating Brewfile Ruby or installing apps.
+if LC_ALL=C awk '
+  /^(#.*|[[:space:]]*)$/ { next }
+  /^(brew|cask) "[[:alnum:]][[:alnum:]@+_.\/-]*"$/ { next }
+  /^vscode "[[:alnum:]_-]+\.[[:alnum:]_-]+(@[[:alnum:]._-]+)?"$/ { next }
+  {
+    name = FILENAME
+    sub(/^.*\//, "", name)
+    printf "error: invalid package entry at %s line %d\n", name, FNR
+    failed = 1
+  }
+  END { if (failed) exit 1 }
+' "$REPO_ROOT/Brewfile" "$REPO_ROOT/Brewfile.apps" >&2; then
   ok "Brewfile entries"
+else
+  bad "expected a literal brew or cask name, or a vscode publisher.extension ID"
 fi
 
 # A chezmoi symlink template can also replace a link owned by dotagents.
