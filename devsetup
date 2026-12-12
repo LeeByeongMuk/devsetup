@@ -359,19 +359,28 @@ seed_vscode_keybindings() {
   )"
 }
 
-# Keep the pre-apply snapshot and undo of one destination from racing each other.
+# Lock the home itself across XDG_STATE_HOME changes. Keep home.lock for
+# compatibility with earlier versions and release both when the shell exits.
 try_home_lock() {
   ( umask 077; mkdir -p "$state_root" ) || return 1
-  exec 9>>"$state_root/home.lock" || return 1
-  # The shell keeps fd 9 open. Its flock is released even if the process dies.
-  /usr/bin/perl -MFcntl=:flock -e '
+  exec 8<"$destination" 9>>"$state_root/home.lock" || return 1
+  if ! /usr/bin/perl -MFcntl=:flock -e '
+    open my $home, "<&=8" or die "open home fd: $!";
     open my $lock, ">&=9" or die "open lock fd: $!";
+    flock($home, LOCK_EX | LOCK_NB) or exit 1;
     flock($lock, LOCK_EX | LOCK_NB) or exit 1;
-  '
+  '; then
+    release_home_lock
+    return 1
+  fi
+}
+
+release_home_lock() {
+  exec 8<&- 9>&-
 }
 
 lock_home() {
-  try_home_lock || fail "cannot lock $destination for apply or restore; check for an active operation"
+  try_home_lock || fail "cannot lock $destination for apply or restore; check permissions and active operations"
 }
 
 matches_backup() {
@@ -780,7 +789,7 @@ cmd_install() {
   ( cmd_bootstrap )
   ( cmd_packages install )
   cmd_apply kept_paths
-  exec 9>&-  # Release the home lock before downloading runtimes.
+  release_home_lock
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
   # Read the target's login settings and select its home config even when a
   # startup file changes directory. Leave network/proxy settings available.

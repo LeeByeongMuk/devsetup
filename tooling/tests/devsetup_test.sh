@@ -731,6 +731,34 @@ race_manifest="$(find "$home/.local/state" -name manifest.tsv)"
 [[ -f "$race_manifest" ]] || fail 'the accepted .tmux.conf overwrite was not backed up'
 if grep -Fq "$keybindings" "$race_manifest"; then fail "apply claimed the editor's shortcuts in its backup"; fi
 
+echo 'scenario: a home has one writer across path aliases and state directories'
+(
+  home="$TEST_ROOT/lock-home"
+  mkdir "$home"
+  ln -s "$home" "$TEST_ROOT/lock-alias"
+  echo original > "$home/.tmux.conf"
+  competing_writers() {
+    local action home="$TEST_ROOT/lock-alias" test_state_home="$TEST_ROOT/other-state"
+    for action in apply restore; do
+      if run_home "$action" </dev/null > "$TEST_ROOT/competing.out" 2>&1; then fail "concurrent $action succeeded"; fi
+      grep -Fq 'cannot lock' "$TEST_ROOT/competing.out" || fail "concurrent $action missed the home lock"
+    done
+  }
+  : > "$TEST_ROOT/race.out"
+  answer_after_prompt skip competing_writers | run_home apply > "$TEST_ROOT/race.out" 2>&1 || fail 'could not serialize home writers'
+  test_state_home="$TEST_ROOT/other-state"
+  printf 'overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'the home stayed locked after apply'
+  trap 'chmod 700 "$home"' EXIT
+  chmod 300 "$home"
+  if [[ ! -r "$home" ]]; then
+    if run_home restore > "$TEST_ROOT/competing.out" 2>&1; then fail 'restore proceeded without the home lock'; fi
+    grep -Fq 'cannot lock' "$TEST_ROOT/competing.out" || fail 'restore missed a home lock permission error'
+  fi
+  chmod 700 "$home"
+  run_home restore > /dev/null
+  [[ "$(cat "$home/.tmux.conf")" == original ]] || fail 'restore failed after the home lock was released'
+)
+
 echo 'scenario: restore recovers the versions that existed when overwrite was accepted'
 (
   home="$TEST_ROOT/overwrite-race"
@@ -822,6 +850,14 @@ case "$1" in
   install)
     [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ -x "$tools/node" ] || exit 1
     [ -z "${MISE_NODE_VERSION:-}${MISE_PYTHON_VERSION:-}" ] || exit 1
+    if [ -n "${DEVSETUP_TEST_LOCKS:-}" ]; then
+      /usr/bin/perl -MFcntl=:flock -e '
+        for (@ARGV) {
+          open my $fd, "<", $_ or die $!;
+          flock($fd, LOCK_EX | LOCK_NB) or die "still locked during runtime installation: $_";
+        }
+      ' "$HOME" "$DEVSETUP_TEST_LOCKS/devsetup/homes/"*/home.lock || exit 1
+    fi
     touch "$HOME/mise-installed" ;;
   which)
     [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ "$MISE_OFFLINE" = 1 ] && [ "$MISE_AUTO_INSTALL" = 0 ] || exit 1
@@ -874,7 +910,7 @@ in_install_home() {
     XDG_STATE_HOME="$install_home/.local/state" "$devsetup" "$@"
 }
 : > "$DEVSETUP_TEST_ARGS"
-MISE_DATA_DIR="$TEST_ROOT/caller-only-data" XDG_CONFIG_HOME="$TEST_ROOT/caller-only-config" \
+DEVSETUP_TEST_LOCKS="$install_home/.local/state" MISE_DATA_DIR="$TEST_ROOT/caller-only-data" XDG_CONFIG_HOME="$TEST_ROOT/caller-only-config" \
   in_install_home install < /dev/null > "$TEST_ROOT/install.out"
 has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the base package group'
 [[ -f "$install_home/.zshrc" && -f "$install_home/mise-installed" ]] || fail 'install missed home files or runtimes'
