@@ -372,17 +372,20 @@ run_home restore > /dev/null
 [[ "$(cat "$home/.tmux.conf")" == 'edit after skip' ]] || fail 'partial apply lost the original file'
 [[ "$(cat "$home/.zshrc")" == 'untouched after partial apply' ]] || fail 'restore changed the unanswered file'
 
-echo 'scenario: a locked file can be skipped without leaving a pending backup'
+echo 'scenario: files protected by a lock or ACL can be skipped without leaving a pending backup'
 (
   home="$TEST_ROOT/locked"
   mkdir "$home"
   echo 'locked' > "$home/.zshrc"
-  trap 'chflags -R nouchg "$home"' EXIT
+  echo 'protected' > "$home/.zprofile"
+  trap 'chflags -R nouchg "$home"; chmod -RN "$home"' EXIT
   chflags uchg "$home/.zshrc"
-  printf 'skip\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'could not skip a locked file'
+  chmod +a 'everyone deny delete' "$home/.zprofile"
+  printf 'skip\nskip\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'could not skip protected files'
   [[ "$(cat "$home/.zshrc")" == locked && "$(stat -f %Sf "$home/.zshrc")" == *uchg* ]] || fail 'skip changed the locked original'
+  [[ "$(cat "$home/.zprofile")" == protected && "$(ls -den "$home/.zprofile")" == *'deny delete'* ]] || fail 'skip changed the ACL-protected original'
   output="$(run_home backups 2>&1)"
-  [[ -z "$output" ]] || fail 'skip left a backup for a locked file'
+  [[ -z "$output" ]] || fail 'skip left a backup for a protected file'
 )
 
 echo 'scenario: an apply error after writing still preserves the original'

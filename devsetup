@@ -220,9 +220,10 @@ apply_one() {
   error="$(chezmoi_cli apply --recursive=false "$option" -- "$target" 2>&1)" || code=$?
   if [[ -n "$saved" ]]; then
     if matches_backup "$kind" "$mode" "$saved" "$target"; then
-      # cp -p also copies Finder's Locked flag. Unlock only the disposable copy.
+      # cp -p also copies the Locked flag and ACLs. Only relax the disposable copy.
       if ! rm -f "$saved" 2>/dev/null; then
         chflags -h nouchg,nouappnd "$saved" || return 1
+        chmod -hN "$saved" || return 1
         rm -f "$saved" || return 1
       fi
     else
