@@ -279,8 +279,11 @@ if command -v jq >/dev/null 2>&1; then
     length == 1 and (.[0] |
       type == "array" and
       all(.[]; (.key | type == "string") and (.command | type == "string")) and
-      ([.[] | select(.key == "shift+enter" and .when == "terminalFocus")] | last |
-        .command == "workbench.action.terminal.sendSequence" and .args.text == "\u001b\r"))
+      ([.[] | select((.key | ascii_downcase) == "shift+enter" and
+                     (.when == null or .when == "terminalFocus"))] | last |
+        .when == "terminalFocus" and
+        .command == "workbench.action.terminal.sendSequence" and
+        .args.text == "\u001b\r"))
   ' "$home/$keybindings" >/dev/null || fail 'invalid Shift+Enter shortcut for the VS Code terminal'
 else
   echo 'skip: VS Code shortcut semantics (jq is not installed)'
