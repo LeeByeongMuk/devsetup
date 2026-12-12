@@ -446,6 +446,37 @@ run_home restore > /dev/null
 [[ "$(cat "$home/.tmux.conf")" == 'edit after skip' ]] || fail 'partial apply lost the original file'
 [[ "$(cat "$home/.zshrc")" == 'untouched after partial apply' ]] || fail 'restore changed the unanswered file'
 
+echo 'scenario: restore preserves inherited and link ACLs without granting new access'
+(
+  home="$TEST_ROOT/acl home"
+  mkdir "$home"
+  chmod +a 'everyone allow read,readattr,file_inherit,directory_inherit' "$home"
+  echo private > "$home/.tmux.conf"
+  chmod -N "$home/.tmux.conf"
+  chmod 600 "$home/.tmux.conf"
+  echo original > "$home/.zshrc"
+  chmod +a 'group:staff deny execute' "$home/.zshrc"
+  ln -s 'missing profile' "$home/.zprofile"
+  chmod -h +a 'everyone allow readattr' "$home/.zprofile"
+  acl_of() { LC_ALL=C /bin/ls -bden "$1" | tail -n +2; }
+  file_acl="$(acl_of "$home/.zshrc")"
+  link_acl="$(acl_of "$home/.zprofile")"
+  [[ "$file_acl" == *'inherited allow'* && -n "$link_acl" ]] || fail 'ACL fixture is incomplete'
+  printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'could not back up home ACLs'
+  manifest="$(find "$home/.local/state" -name manifest.tsv)"
+  [[ -f "$manifest" && "$(acl_of "${manifest%/*}/files/.zshrc")" == "$file_acl" ]] || fail 'backup dropped inherited permissions'
+  chmod +a 'group:staff allow writeattr' "$home/.zshrc"
+  edited_acl="$(acl_of "$home/.zshrc")"
+  output="$(run_home restore)"
+  recovery="$(sed -n 's/^Pre-restore files: //p' <<< "$output")"
+  [[ "$(acl_of "$recovery/.zshrc")" == "$edited_acl" ]] || fail 'recovery lost the edited ACL'
+  [[ "$(acl_of "$home/.zshrc")" == "$file_acl" ]] || fail 'restore changed the original ACL'
+  [[ "$(acl_of "$home/.zprofile")" == "$link_acl" && "$(readlink "$home/.zprofile")" == 'missing profile' ]] || fail 'restore changed the link or its ACL'
+  [[ -z "$(acl_of "$home/.tmux.conf")" && "$(cat "$home/.tmux.conf")" == private ]] || fail 'restore granted access to a private file'
+  output="$(run_home restore)"
+  [[ "$output" != *'Pre-restore files:'* ]] || fail 'restored ACLs did not match the backup'
+)
+
 echo 'scenario: files protected by a lock or ACL can be skipped without leaving a pending backup'
 (
   home="$TEST_ROOT/locked"

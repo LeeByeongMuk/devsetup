@@ -233,12 +233,34 @@ private_snapshot_dir() {
   printf '%s\n' "$dir"
 }
 
-# cp -p also copies the Locked flag and ACLs. Only relax the disposable copy.
+# Only relax the Locked flag and ACLs on the disposable copy.
 discard_copy() {
   if ! rm -f "$1" 2>/dev/null; then
     chflags -h nouchg,nouappnd "$1" || return 1
     chmod -hN "$1" || return 1
     rm -f "$1" || return 1
+  fi
+}
+
+file_acl() { LC_ALL=C /bin/ls -bden "$1" | tail -n +2; }
+
+# cp -p drops inherited ACLs and ACLs on links. Stream a single file with
+# Apple's native metadata. Disable tar's separate NFSv4 ACL translation.
+copy_home_entry() {
+  local source="$1" copy="$2" original copied
+  shift 2
+  original="$(file_acl "$source")" || return 1
+  if [[ -n "$original" ]]; then
+    /usr/bin/tar --mac-metadata --no-acls --no-recursion -cf - -C "${source%/*}" -- "./${source##*/}" |
+      /usr/bin/tar --mac-metadata --no-acls --numeric-owner --same-owner -xpf - -C "${copy%/*}" "$@" || return 1
+  else
+    cp -Pp "$source" "$copy" || return 1
+  fi
+  copied="$(file_acl "$copy")" || return 1
+  if [[ "$copied" != "$original" ]]; then
+    echo "error: could not preserve the ACL on $source" >&2
+    discard_copy "$copy"
+    return 1
   fi
 }
 
@@ -268,7 +290,7 @@ apply_one() {
     saved="$staging/files/$path"
     mkdir -p "$(dirname "$saved")" || return 1
     before="$(target_state "$target")" || return 1
-    cp -Pp "$target" "$saved" || return 1
+    copy_home_entry "$target" "$saved" || return 1
     if [[ -L "$saved" ]]; then
       kind='link'
     else
@@ -552,7 +574,7 @@ validate_restore_entry() {
 restore_metadata_digest() {
   {
     stat -f '%p %u %g %f %z %Fm' "$1" &&
-      LC_ALL=C ls -bden "$1" | tail -n +2 &&
+      file_acl "$1" &&
       xattr -lsx "$1"
   } | shasum -a 256
 }
@@ -574,9 +596,10 @@ restore_entry() (
   mkdir -p "$parent"
   cd -P -- "$parent" || exit 1
   [[ "$PWD" == "$parent" ]] || fail "unsafe parent in restore: $parent"
-  tempdir="$(mktemp -d ./.devsetup-restore.XXXXXX)"
-  trap 'rm -f "$tempdir/entry"; rmdir "$tempdir"' EXIT
-  cp -Pp "$backup_dir/files/$path" "$tempdir/entry" || fail "could not restore $path"
+  tempdir="$(private_snapshot_dir ./.devsetup-restore.XXXXXX)"
+  trap 'discard_copy "$tempdir/entry"; rmdir "$tempdir"' EXIT
+  # S keeps the rename from changing a symlink's destination.
+  copy_home_entry "$backup_dir/files/$path" "$tempdir/entry" -s ',^.*$,entry,S' || fail "could not restore $path"
   check_parents "$destination" "$path"
   if [[ ! . -ef "$parent" || "$(target_state "$name")" != "$before" ]]; then
     fail "$path changed during restore; review it before retrying"
@@ -647,7 +670,7 @@ cmd_restore() {
           check_parents "$recovery" "$path"
           [[ ! -e "$recovery/$path" && ! -L "$recovery/$path" ]] || fail "duplicate recovery path: $path"
           mkdir -p "$recovery/$(dirname "$path")"
-          cp -Pp "$target" "$recovery/$path" || fail "could not preserve $path before restoring"
+          copy_home_entry "$target" "$recovery/$path" || fail "could not preserve $path before restoring"
         fi
         restore_entry "$path" "$before"
         echo "restored: $path"
