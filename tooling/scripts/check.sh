@@ -9,7 +9,8 @@ ok() { echo "ok: $*"; }
 bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
 required=(
-  README.md docs/manual-setup.md Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps devsetup
+  README.md docs/manual-setup.md docs/TODO.md LICENSE .github/workflows/check.yml
+  Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps devsetup
   home/.chezmoiignore home/dot_zprofile home/dot_zshrc home/dot_tmux.conf
   home/dot_config/ghostty/config.ghostty
   home/dot_config/mise/config.toml
@@ -60,7 +61,10 @@ fi
 if "$REPO_ROOT/tooling/scripts/scan-sensitive.sh" "$REPO_ROOT" >/dev/null; then
   ok "no sensitive values"
 else
-  bad "sensitive values found in the files listed above"
+  case "$?" in
+    1) bad "sensitive values found in the files listed above" ;;
+    *) bad "sensitive value scan did not complete; see the error above" ;;
+  esac
 fi
 
 for test_script in "$REPO_ROOT"/tooling/tests/*_test.sh; do
