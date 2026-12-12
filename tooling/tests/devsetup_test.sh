@@ -640,9 +640,22 @@ printf 'overwrite\n' | TZ=America/Los_Angeles run_home apply > "$TEST_ROOT/apply
 second="$(sed -n 's/^Undo with: .\/devsetup restore //p' "$TEST_ROOT/apply.out")"
 travel_backups="$(find "$home/.local/state" -name backups -type d)"
 mkdir "$travel_backups/unrelated"
+cp -R "$travel_backups/$first" "$travel_backups/$first copy"
+touch "$travel_backups/$first/manifest.tsv"
 [[ -n "$second" && "$(run_home backups)" == "$first"$'\n'"$second" ]] || fail 'backup list is not in creation order'
 run_home restore > /dev/null
 [[ "$(cat "$home/.zprofile")" == second ]] || fail 'restore selected an older backup after a time zone change'
+
+echo 'scenario: a missing manifest cannot silently select an older backup'
+mv "$travel_backups/$second/manifest.tsv" "$travel_backups/$second/saved.tsv"
+output="$(run_home backups 2> "$TEST_ROOT/error")"
+[[ "$output" == "$first" ]] || fail 'backups listed an incomplete or copied backup'
+grep -Fq "$travel_backups/$second" "$TEST_ROOT/error" || fail 'backups did not report the missing manifest'
+if run_home restore > /dev/null 2>&1; then fail 'restore fell back to an older backup'; fi
+[[ "$(cat "$home/.zprofile")" == second ]] || fail 'restore replaced a file despite an incomplete backup'
+run_home restore "$first copy" > /dev/null
+[[ "$(cat "$home/.zprofile")" == first ]] || fail 'explicit restore could not select a renamed backup'
+mv "$travel_backups/$second/saved.tsv" "$travel_backups/$second/manifest.tsv"
 
 echo 'scenario: an editor saves while restore prepares the replacement'
 mkdir "$TEST_ROOT/restore-bin"

@@ -460,15 +460,25 @@ report_interrupted_backups() {
   return "$found"
 }
 
-# A backup name uses local time, which can go backwards across time zones.
-# The manifest is written last. Use its timestamp, then the name to break ties.
+# Names use local time and an editor can change a manifest's mtime. The
+# home lock serializes backup creation, so prefer the directory birth time.
 completed_backups() (
-  local dir timestamp
+  local dir name timestamp
   export LC_ALL=C
   for dir in "$backups_root"/*; do
-    [[ ! -L "$dir" && -f "$dir/manifest.tsv" && ! -L "$dir/manifest.tsv" ]] || continue
-    timestamp="$(stat -f '%Fm' "$dir/manifest.tsv")" || return 1
-    printf '%s %s\n' "$timestamp" "${dir##*/}"
+    name="${dir##*/}"
+    [[ "$name" =~ ^[0-9]{8}-[0-9]{6}(-[0-9]{6,})?$ && ( -d "$dir" || -L "$dir" ) ]] || continue
+    if [[ -L "$dir" || -L "$dir/files" || ! -d "$dir/files" || -L "$dir/manifest.tsv" ||
+          ! -f "$dir/manifest.tsv" || ! -s "$dir/manifest.tsv" ]] || ! read_manifest "$dir/manifest.tsv" >/dev/null; then
+      echo "Incomplete backup: inspect $dir" >&2
+      [[ "${1:-}" != latest ]] || return 1
+      continue
+    fi
+    timestamp="$(stat -f '%FB' "$dir")" || return 1
+    case "$timestamp" in
+      0|0.*|-*) timestamp="$(stat -f '%Fm' "$dir/manifest.tsv")" || return 1 ;;
+    esac
+    printf '%s %s\n' "$timestamp" "$name"
   done | sort -n | cut -d' ' -f2-
 )
 
@@ -576,7 +586,7 @@ cmd_restore() {
     if report_interrupted_backups; then
       fail "review the interrupted backup first; give a completed backup name to restore it explicitly"
     fi
-    name="$(completed_backups | tail -n 1)"
+    name="$(completed_backups latest | tail -n 1)" || fail "could not select the latest backup; give a completed backup name explicitly"
     [[ -n "$name" ]] || fail "no backup found in $backups_root"
     backup_dir="$backups_root/$name"
   else
