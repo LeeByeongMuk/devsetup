@@ -132,6 +132,16 @@ printf '%s\n' 'MISE_CONFIG_DIR="$HOME/shell-only"' > "$seed_home/.zshenv"
 [[ "$(xdg_layout "$seed_home/.config")" == default ]] || fail 'an unexported variable changed the layout'
 rm "$seed_home/.zshenv"
 
+echo 'scenario: a parent reference after a symlink can select a different config home'
+mkdir -p "$seed_home/target/sub"
+ln -s target/sub "$seed_home/link"
+redirected="$seed_home/link/../.config"
+[[ "$(xdg_layout "$redirected")" == custom && -s "$TEST_ROOT/layout.err" ]] || fail 'missed a redirected XDG config home'
+env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 XDG_CONFIG_HOME="$redirected" /bin/zsh \
+  "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise_bin" "$TEST_ROOT/seed.toml"
+cmp -s "$TEST_ROOT/seed.toml" "$seed_home/target/.config/mise/config.toml" || fail 'seed missed the physical config home'
+[[ ! -e "$seed_home/.config/mise/config.toml" ]] || fail 'seed wrote a competing default config'
+
 echo 'scenario: mise and the seed agree on an explicit file under a custom tilde home'
 explicit_env=(env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_TILDE_HOME="$seed_home/alternate" MISE_CONFIG_FILE='~/tools/global.toml')
 explicit_config="$seed_home/alternate/tools/global.toml"
