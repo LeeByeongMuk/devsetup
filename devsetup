@@ -59,13 +59,8 @@ find_tool() {
   return 1
 }
 
-cmd_bootstrap() {
-  local brew installer shellenv version
-  [[ "$(uname -sm)" == 'Darwin arm64' ]] || fail "$command_name supports Apple Silicon macOS only"
-  if brew="$(find_tool brew "${BREW:-}")"; then
-    echo "Homebrew is already installed: $brew"
-    return 0
-  fi
+install_homebrew() {
+  local installer
   [[ -z "${BREW:-}" ]] || fail "BREW does not point to an executable; check the override before installing Homebrew"
   installer="${DEVSETUP_BREW_INSTALLER:-}"
   if [[ -z "$installer" ]]; then
@@ -77,10 +72,21 @@ cmd_bootstrap() {
   fi
   # The installer asks for the password and installs the Command Line Tools.
   /bin/bash "$installer"
-  brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew was not found after the installer finished"
+}
+
+cmd_bootstrap() {
+  local brew shellenv version
+  [[ "$(uname -sm)" == 'Darwin arm64' ]] || fail "$command_name supports Apple Silicon macOS only"
+  if brew="$(find_tool brew "${BREW:-}")"; then
+    echo "Homebrew is already installed: $brew"
+  else
+    install_homebrew
+    brew="$(find_tool brew)" || fail "Homebrew was not found after the installer finished"
+  fi
   shellenv="$("$brew" shellenv bash)" || fail "installed Homebrew could not provide its shell environment"
   eval "$shellenv"
   version="$("$brew" --version)" || fail "installed Homebrew could not report its version"
+  [[ -n "$version" ]] || fail "installed Homebrew returned an empty version"
   echo "Homebrew is ready: ${version%%$'\n'*}"
 }
 

@@ -59,6 +59,7 @@ cat > "$stub_brew" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$@" > "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "auto-update=${HOMEBREW_NO_AUTO_UPDATE-unset}" >> "$DEVSETUP_TEST_ARGS"
+if [ "$1" = --version ]; then echo 'Homebrew test'; fi
 STUB
 chmod +x "$stub_brew"
 
@@ -133,7 +134,11 @@ STUB
     if env PATH="$clean_path" HOMEBREW_PREFIX="$new_prefix" DEVSETUP_BREW_INSTALLER="$TEST_ROOT/installer" "$devsetup" bootstrap > "$TEST_ROOT/bootstrap.out" 2>&1; then
       fail "bootstrap reported success after brew $broken failed"
     fi
+    if env PATH="$clean_path" HOMEBREW_PREFIX="$new_prefix" "$devsetup" bootstrap > "$TEST_ROOT/bootstrap.out" 2>&1; then
+      fail "bootstrap accepted an installed brew with a broken $broken"
+    fi
   done
+  if BREW=/usr/bin/true "$devsetup" bootstrap > /dev/null 2>&1; then fail 'bootstrap accepted empty version output'; fi
 else
   echo 'skip: bootstrap installer scenario (Apple Silicon macOS only)'
 fi
@@ -568,6 +573,7 @@ cat > "$prefix/bin/brew" <<STUB
 #!/bin/sh
 case "\$1" in
   shellenv) echo 'export PATH="$prefix/bin\${PATH+:\$PATH}";' ;;
+  --version) echo 'Homebrew test' ;;
   bundle)
     if [ "\$2" = install ]; then printf '%s\n' "\$@" > "\$DEVSETUP_TEST_ARGS"; fi
     exit 0 ;;
