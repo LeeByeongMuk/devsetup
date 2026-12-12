@@ -562,16 +562,22 @@ run_in_target_home() (
     environment=(-i "HOME=$destination" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}" "TERM=${TERM:-xterm-256color}")
     if [[ -n "${HOMEBREW_PREFIX:-}" ]]; then environment+=("HOMEBREW_PREFIX=$HOMEBREW_PREFIX"); fi
     if [[ "$destination" -ef "$HOME" ]]; then
-      # Keep mise's directory layout when starting a shell with a fresh PATH.
+      # Keep the same config search paths when starting with a fresh PATH.
       for name in ${!XDG_@} ${!MISE_@}; do
         case "$name" in
-          XDG_*_HOME|MISE_*_DIR|MISE_GLOBAL_CONFIG_FILE) environment+=("$name=${!name}") ;;
+          XDG_*_HOME|MISE_*_DIR|MISE_TILDE_HOME|MISE_CONFIG_FILE|MISE_GLOBAL_CONFIG_FILE|\
+          MISE_GLOBAL_CONFIG_ROOT|MISE_SYSTEM_CONFIG_FILE|MISE_IGNORED_CONFIG_PATHS|MISE_CEILING_PATHS)
+            environment+=("$name=${!name}") ;;
         esac
       done
     fi
   else
     # Start the target shell outside any mise environment selected by the caller.
-    unset ZDOTDIR MISE_ENV MISE_NODE_VERSION MISE_PNPM_VERSION MISE_JAVA_VERSION
+    unset ZDOTDIR MISE_ENV
+    # Any tool selected by "mise shell" can otherwise be installed here.
+    for name in ${!MISE_@}; do
+      if [[ "$name" == MISE_*_VERSION ]]; then unset "$name"; fi
+    done
     for name in ${!__MISE_@}; do unset "$name"; done
     if [[ ! "$destination" -ef "$HOME" ]]; then
       # A separate target home must not install into the invoking user's store.

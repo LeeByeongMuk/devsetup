@@ -73,9 +73,22 @@ xdg_layout() {
 [[ "$(xdg_layout "$seed_home/user config")" == custom ]] || fail 'wrong mise layout for a custom XDG config home'
 grep -Fq '~/.config/git/ignore and ~/.config/ghostty/config.ghostty' "$TEST_ROOT/layout.err" || fail 'custom XDG layout omitted active-file guidance'
 
-echo 'scenario: only active custom mise configs prevent the initial seed'
 # Empty tool lists exercise the real install command without any downloads.
 printf '# global defaults\n' > "$TEST_ROOT/seed.toml"
+echo 'scenario: layout only uses settings exported to mise'
+printf '%s\n' 'MISE_CONFIG_DIR="$HOME/shell-only"' > "$seed_home/.zshenv"
+[[ "$(xdg_layout "$seed_home/.config")" == default ]] || fail 'an unexported variable changed the layout'
+rm "$seed_home/.zshenv"
+
+echo 'scenario: mise and the seed agree on an explicit file under a custom tilde home'
+explicit_env=(env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_TILDE_HOME="$seed_home/alternate" MISE_CONFIG_FILE='~/tools/global.toml')
+explicit_config="$seed_home/alternate/tools/global.toml"
+"${explicit_env[@]}" /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise_bin" "$TEST_ROOT/seed.toml"
+cmp -s "$TEST_ROOT/seed.toml" "$explicit_config" || fail 'wrong config file for the custom tilde home'
+(cd "$seed_home" && "${explicit_env[@]}" "$mise_bin" config ls --json) | jq -e --arg path "$explicit_config" 'any(.[]; .path == $path)' >/dev/null \
+  || fail 'mise did not load the seeded global config'
+
+echo 'scenario: only active custom mise configs prevent the initial seed'
 run_seed() {
   env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_CONFIG_DIR="$1" MISE_ENV="${2:-}" \
     /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise_bin" "$TEST_ROOT/seed.toml"

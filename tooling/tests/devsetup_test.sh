@@ -669,10 +669,12 @@ case "${0##*/}" in node|pnpm|java) exec "$tools/${0##*/}" "$@" ;; esac
 case "$1" in
   activate) echo 'path=("${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes" $path)' ;;
   install)
-    [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ -x "$tools/node" ] && [ -z "${MISE_NODE_VERSION:-}" ] || exit 1
+    [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ -x "$tools/node" ] || exit 1
+    [ -z "${MISE_NODE_VERSION:-}${MISE_PYTHON_VERSION:-}" ] || exit 1
     touch "$HOME/mise-installed" ;;
   which)
     [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ "$MISE_OFFLINE" = 1 ] && [ "$MISE_AUTO_INSTALL" = 0 ] || exit 1
+    [ ! -e "$HOME/mise.toml" ] || [ "${MISE_IGNORED_CONFIG_PATHS:-}" = "$HOME/mise.toml" ] || exit 1
     bin="$tools/$2"
     [ -x "$bin" ] || exit 1
     printf '%s\n' "$bin"
@@ -728,8 +730,11 @@ cmp "$REPO_ROOT/home/dot_config/mise/config.toml" "$custom_home/user config/mise
 echo 'scenario: install and both shell diagnostics honor the current home runtime directories'
 mkdir "$install_home/custom data" "$install_home/custom config"
 mv "$install_home/test-runtimes" "$install_home/custom data/"
-HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/custom config" MISE_NODE_VERSION=caller-version \
+touch "$install_home/mise.toml"
+HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/custom config" \
+  MISE_IGNORED_CONFIG_PATHS="$install_home/mise.toml" MISE_NODE_VERSION=caller-version MISE_PYTHON_VERSION=caller-version \
   in_install_home install < /dev/null > "$TEST_ROOT/install.out" || fail 'install or doctor ignored custom mise directories'
+rm "$install_home/mise.toml"
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'doctor did not complete with custom directories'
 cmp "$install_home/.config/mise/config.toml" "$install_home/custom config/config.toml" || fail 'missing custom config was not seeded'
 echo '# keep this edit' >> "$install_home/custom config/config.toml"

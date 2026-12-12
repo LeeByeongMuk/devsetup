@@ -4,13 +4,20 @@ set -eu
 setopt pipefail
 cd -- "$HOME"
 
+# A local assignment in .zshenv is invisible to the mise subprocess.
+for name in XDG_CONFIG_HOME MISE_CONFIG_DIR MISE_GLOBAL_CONFIG_FILE MISE_CONFIG_FILE MISE_TILDE_HOME; do
+  [[ ${(tP)name-} == *export* ]] || unset "$name"
+done
 default_config_home="$HOME/.config"
 config_home="${XDG_CONFIG_HOME:-$default_config_home}"
 managed="$default_config_home/mise/config.toml"
 config_dir="${MISE_CONFIG_DIR:-$config_home/mise}"
-config="${MISE_GLOBAL_CONFIG_FILE:-$config_dir/config.toml}"
+global_file="${MISE_GLOBAL_CONFIG_FILE:-${MISE_CONFIG_FILE:-}}"
+config="${global_file:-$config_dir/config.toml}"
 # mise expands a leading ~/ even when the variable was set literally.
-config="${config/#\~\//$HOME/}"
+tilde_home="${MISE_TILDE_HOME:-$HOME}"
+[[ "$tilde_home" == /* ]] || tilde_home="$HOME"
+config="${config/#\~\//$tilde_home/}"
 layout=custom
 [[ "${config:a}" != "${managed:a}" ]] || layout=default
 if [[ "$1" == --layout ]]; then
@@ -24,7 +31,7 @@ fi
 seed_mise_config() {
   local mise_bin="$1" source_config="$2"
   [[ "$layout" == custom && ! -e "$config" && ! -L "$config" ]] || return 0
-  if [[ -z "${MISE_GLOBAL_CONFIG_FILE:-}" ]]; then
+  if [[ -z "$global_file" ]]; then
     local -a entries=("${config:h}"/*(DN[1]))
     if (( ${#entries} )); then
       # Ask mise which files are active in this profile. A backup or an
