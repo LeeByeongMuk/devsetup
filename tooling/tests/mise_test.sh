@@ -123,7 +123,7 @@ xdg_layout() {
 }
 [[ "$(xdg_layout "$seed_home/.config/")" == default && ! -s "$TEST_ROOT/layout.err" ]] || fail 'unexpected diagnostic for the default XDG config home'
 [[ "$(xdg_layout "$seed_home/user config")" == custom ]] || fail 'wrong mise layout for a custom XDG config home'
-grep -Fq '~/.config/git/ignore and ~/.config/ghostty/config.ghostty' "$TEST_ROOT/layout.err" || fail 'custom XDG layout omitted active-file guidance'
+grep -Fq 'Note: devsetup manages ~/.config/git/ignore and ~/.config/ghostty/config.ghostty' "$TEST_ROOT/layout.err" || fail 'custom XDG layout omitted active-file guidance'
 
 # Empty tool lists exercise the real install command without any downloads.
 printf '# global defaults\n' > "$TEST_ROOT/seed.toml"

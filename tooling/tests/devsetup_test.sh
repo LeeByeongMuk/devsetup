@@ -389,8 +389,10 @@ output="$(run_home restore "$backup_name")"
 recovery="$(sed -n 's/^Pre-restore files: //p' <<< "$output")"
 [[ -d "$recovery" ]] || fail 'restore skipped metadata-only edits'
 [[ "$(xattr -p devsetup.test "$recovery/.zshrc")" == new && "$(xattr -p devsetup.test "$home/.zshrc")" == old ]] || fail 'restore lost a file xattr'
-ls -den "$recovery/.config/git/ignore" | grep -q 'allow readattr' || fail 'restore discarded the edited ACL'
-if ls -den "$home/.config/git/ignore" | grep -q 'allow readattr'; then fail 'restore kept the edited ACL'; fi
+saved_acl="$(ls -den "$recovery/.config/git/ignore")"
+restored_acl="$(ls -den "$home/.config/git/ignore")"
+[[ "$saved_acl" == *'allow readattr'* ]] || fail 'restore discarded the edited ACL'
+[[ "$restored_acl" != *'allow readattr'* ]] || fail 'restore kept the edited ACL'
 [[ "$(stat -f '%Fm' "$recovery/.zprofile")" == "$edited_time" &&
    "$(stat -f '%Fm' "$home/.zprofile")" == "$(stat -f '%Fm' "$backup_dir/files/.zprofile")" ]] || fail 'restore lost a link modification time'
 
@@ -997,7 +999,7 @@ cat > "$install_home/.zshenv" <<'EOF'
 export XDG_DATA_HOME="$HOME/custom data" MISE_CONFIG_DIR="$HOME/custom config"
 EOF
 MISE_DATA_DIR="$TEST_ROOT/caller-only-data" in_install_home install < /dev/null > "$TEST_ROOT/install.out" ||
-  fail 'install or doctor ignored the alternate home’s own shell settings'
+  fail 'install or doctor ignored the shell settings in the alternate home'
 grep -Fxq '# keep this edit' "$install_home/custom config/config.toml" || fail 'install replaced custom config'
 cat >> "$install_home/.zshenv" <<'EOF'
 export MISE_GLOBAL_CONFIG_FILE="$HOME/explicit config/global.toml"
