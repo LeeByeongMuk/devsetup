@@ -73,7 +73,7 @@ if [[ "$(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]]
     staged_blobs+=("$blob")
   done < "$file_list"
 else
-  find "$root" -name .git -prune -o -type l -print0 > "$file_list"
+  find "$root" -name .git -prune -o -type l -print0 > "$file_list" || exit 2
   while IFS= read -r -d '' file; do add_link "$file"; done < "$file_list"
 fi
 

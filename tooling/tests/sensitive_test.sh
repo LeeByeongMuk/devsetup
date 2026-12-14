@@ -106,6 +106,17 @@ for ignore in .ignore .rgignore; do
   rm "$root/$ignore"
 done
 
+echo 'scenario: an unreadable directory in an unpacked tree is a scan error, not a finding'
+if [[ "$(id -u)" -ne 0 ]]; then
+  mkdir "$root/docs/locked"
+  chmod 000 "$root/docs/locked"
+  code=0
+  "$scan" "$root" > "$TEST_ROOT/out" 2>&1 || code=$?
+  chmod 700 "$root/docs/locked"
+  rmdir "$root/docs/locked"
+  [[ "$code" -eq 2 ]] || fail "an incomplete scan of an unpacked tree exited with $code"
+fi
+
 echo 'scenario: a file name that usually holds secrets is reported'
 mkdir -p "$root/home/private_dot_aws" "$root/home/dot_aws" "$root/.aws" "$root/docs/.AWS"
 sensitive_paths=(
