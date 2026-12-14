@@ -122,7 +122,7 @@ mkdir -p "$seed_home"
 echo 'scenario: a custom XDG config home reports the managed Git and Ghostty files'
 xdg_layout() {
   env -i HOME="$seed_home" XDG_CONFIG_HOME="$1" /bin/zsh \
-    "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout 2>"$TEST_ROOT/layout.err"
+    "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout 2>"$TEST_ROOT/layout.err" | tail -n 1
 }
 [[ "$(xdg_layout "$seed_home/.config/")" == default && ! -s "$TEST_ROOT/layout.err" ]] || fail 'unexpected diagnostic for the default XDG config home'
 [[ "$(xdg_layout "$seed_home/user config")" == custom ]] || fail 'wrong mise layout for a custom XDG config home'

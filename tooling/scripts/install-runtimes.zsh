@@ -2,7 +2,8 @@
 emulate -L zsh
 set -eu
 setopt pipefail
-cd -- "$HOME"
+# A startup file can wrap cd or print from a directory hook.
+builtin cd -q -- "$HOME"
 
 # A local assignment in .zshenv is invisible to the mise subprocess.
 for name in XDG_CONFIG_HOME MISE_CONFIG_DIR MISE_GLOBAL_CONFIG_FILE MISE_CONFIG_FILE MISE_TILDE_HOME; do
@@ -28,7 +29,8 @@ if [[ "$1" == --layout ]]; then
   if [[ "$config_home" == /* && "${config_home:P:a}" != "${default_config_home:P:a}" ]]; then
     print -u2 -r -- 'Note: devsetup manages ~/.config/git/ignore and ~/.config/ghostty/config.ghostty. With a custom XDG_CONFIG_HOME, check the active files as described in docs/manual-setup.md.'
   fi
-  print -r -- "$layout"
+  # A startup file may have left an unfinished line on standard output.
+  print -r -- $'\n'"$layout"
   exit 0
 fi
 

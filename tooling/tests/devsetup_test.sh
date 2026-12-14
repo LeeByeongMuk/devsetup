@@ -230,6 +230,12 @@ for action in status diff apply; do
 done
 [[ "$(ls -A "$TEST_ROOT/exit-home")" == .zshenv ]] || fail 'a failed layout check wrote into the home directory'
 
+echo 'scenario: unfinished output and a wrapped cd in a startup file do not hide the mise layout'
+mkdir "$TEST_ROOT/noisy-home"
+printf '%s\n' 'print -n title' 'chpwd() { print -n moved }' 'alias cd=missing-command' > "$TEST_ROOT/noisy-home/.zshenv"
+env PATH="$clean_path" DEVSETUP_HOME="$TEST_ROOT/noisy-home" XDG_STATE_HOME="$TEST_ROOT/stub-state" CHEZMOI_BIN="$stub_chezmoi" \
+  "$devsetup" status < /dev/null > /dev/null 2> "$TEST_ROOT/error" || fail "startup output hid the mise layout: $(cat "$TEST_ROOT/error")"
+
 echo 'scenario: relative invocation and home aliases resolve to the requested directories'
 mkdir -p "$TEST_ROOT/physical/inner" "$TEST_ROOT/logical" "$TEST_ROOT/other/checkout"
 ln -s ../physical/inner "$TEST_ROOT/logical/link"
