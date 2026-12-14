@@ -992,6 +992,7 @@ case "$1" in
   install)
     [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ -x "$tools/node" ] || exit 1
     [ -z "${MISE_NODE_VERSION:-}${MISE_PYTHON_VERSION:-}" ] || exit 1
+    [ -z "${MISE_ENV:-}${MISE_PROFILE:-}${MISE_ENVIRONMENT:-}" ] || exit 1
     if [ -n "${DEVSETUP_TEST_LOCKS:-}" ]; then
       /usr/bin/perl -MFcntl=:flock -e '
         for (@ARGV) {
@@ -1099,6 +1100,7 @@ mv "$install_home/test-runtimes" "$install_home/custom data/"
 touch "$install_home/mise.toml"
 HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/custom config" \
   MISE_IGNORED_CONFIG_PATHS="$install_home/mise.toml" MISE_NODE_VERSION=caller-version MISE_PYTHON_VERSION=caller-version \
+  MISE_ENV=caller-profile MISE_PROFILE=caller-profile MISE_ENVIRONMENT=caller-profile \
   in_install_home install < /dev/null > "$TEST_ROOT/install.out" || fail 'install or doctor ignored custom mise directories'
 rm "$install_home/mise.toml"
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'doctor did not complete with custom directories'

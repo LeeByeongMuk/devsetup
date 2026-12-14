@@ -721,7 +721,8 @@ run_in_target_home() (
     fi
   else
     # Start the target shell outside any mise environment selected by the caller.
-    unset MISE_ENV
+    # mise reads all three names.
+    unset MISE_ENV MISE_PROFILE MISE_ENVIRONMENT
     # Any tool selected by "mise shell" can otherwise be installed here.
     for name in ${!MISE_@}; do
       if [[ "$name" == MISE_*_VERSION ]]; then unset "$name"; fi
