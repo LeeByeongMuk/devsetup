@@ -173,9 +173,11 @@ setup_chezmoi() {
   # A config at the default location can shadow an alternate global config as
   # a project file. Only manage the default directory when mise uses it.
   # A read in .zshenv must not consume answers meant for apply.
-  mise_layout="$(run_in_target_home /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout </dev/null)"
+  # A startup file that ends the shell must not end this command silently.
+  mise_layout="$(run_in_target_home /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout </dev/null)" || mise_layout=''
   mise_layout="${mise_layout##*$'\n'}"
-  [[ "$mise_layout" == default || "$mise_layout" == custom ]] || fail 'could not resolve the mise configuration for the target home'
+  [[ "$mise_layout" == default || "$mise_layout" == custom ]] ||
+    fail 'could not resolve the mise configuration for the target home; check its .zshenv'
   ( umask 077; mkdir -p "$state_root/chezmoi" )
   chezmoi_args=(
     --source "$REPO_ROOT" --destination "$destination" --config /dev/null --config-format toml

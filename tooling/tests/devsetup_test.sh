@@ -218,6 +218,18 @@ if env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$TEST_ROOT/s
 fi
 grep -q 'packages install' "$TEST_ROOT/error" || fail 'a missing chezmoi does not point to packages install'
 
+echo 'scenario: a startup file that ends the shell is reported for the target home'
+mkdir "$TEST_ROOT/exit-home"
+echo 'exit 71' > "$TEST_ROOT/exit-home/.zshenv"
+for action in status diff apply; do
+  if env PATH="$clean_path" DEVSETUP_HOME="$TEST_ROOT/exit-home" XDG_STATE_HOME="$TEST_ROOT/stub-state" CHEZMOI_BIN="$stub_chezmoi" \
+      "$devsetup" "$action" < /dev/null > /dev/null 2> "$TEST_ROOT/error"; then
+    fail "$action accepted a home whose .zshenv ends the shell"
+  fi
+  grep -Fq 'check its .zshenv' "$TEST_ROOT/error" || fail "$action ended without naming the startup file"
+done
+[[ "$(ls -A "$TEST_ROOT/exit-home")" == .zshenv ]] || fail 'a failed layout check wrote into the home directory'
+
 echo 'scenario: relative invocation and home aliases resolve to the requested directories'
 mkdir -p "$TEST_ROOT/physical/inner" "$TEST_ROOT/logical" "$TEST_ROOT/other/checkout"
 ln -s ../physical/inner "$TEST_ROOT/logical/link"
