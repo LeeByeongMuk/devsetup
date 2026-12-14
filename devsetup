@@ -872,7 +872,7 @@ cmd_install() {
   # Read the target's login settings and select its home config even when a
   # startup file changes directory. Leave network/proxy settings available.
   # Stay non-interactive: ~/.zshrc may hand a terminal to another program.
-  run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 \
+  run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 DEVSETUP_MISE_LAYOUT="$mise_layout" \
     zsh -l "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise" "$REPO_ROOT/home/dot_config/mise/config.toml"
   cmd_doctor "$kept_paths"
 }

@@ -1100,6 +1100,20 @@ env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$custom_home" XD
 cmp "$REPO_ROOT/home/dot_config/mise/config.toml" "$custom_home/user config/mise/config.toml" || fail 'missing XDG config seed'
 [[ ! -e "$custom_home/.config/mise/config.toml" ]] || fail 'apply created a competing home project config'
 
+echo 'scenario: install notes a mise path that only login shells export'
+login_home="$TEST_ROOT/login only home"
+mkdir "$login_home"
+cp -R "$home/test-runtimes" "$login_home/"
+printf '%s\n' 'export MISE_CONFIG_DIR="$HOME/login config"' > "$login_home/.zprofile.local"
+in_login_home() {
+  env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$login_home" XDG_STATE_HOME="$login_home/state" "$devsetup" "$@"
+}
+in_login_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed when only login shells export a mise path'
+grep -Fq 'Note: login shells select a different mise configuration' "$TEST_ROOT/install.out" || fail 'install did not report the login-only mise path'
+mv "$login_home/.zprofile.local" "$login_home/.zshenv"
+in_login_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed after moving the mise path to .zshenv'
+if grep -Fq 'Note: login shells select' "$TEST_ROOT/install.out"; then fail 'install reported a mise path that every shell exports'; fi
+
 echo 'scenario: install and both shell diagnostics honor the current home runtime directories'
 mkdir "$install_home/custom data" "$install_home/custom config"
 mv "$install_home/test-runtimes" "$install_home/custom data/"

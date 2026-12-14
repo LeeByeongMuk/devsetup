@@ -33,6 +33,10 @@ if [[ "$1" == --layout ]]; then
   print -r -- $'\n'"$layout"
   exit 0
 fi
+# Apply chose the managed files before the login startup files ran.
+if [[ -n "${DEVSETUP_MISE_LAYOUT-}" && "$DEVSETUP_MISE_LAYOUT" != "$layout" ]]; then
+  print -u2 -r -- 'Note: login shells select a different mise configuration than other shells. Export MISE_CONFIG_DIR and XDG_CONFIG_HOME in ~/.zshenv, then check mise config ls.'
+fi
 
 active_configs() {
   "$1" config ls --json | jq -j '.[] | .path, "\u0000"'
