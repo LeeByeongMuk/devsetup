@@ -1123,6 +1123,30 @@ in_login_home() {
 }
 in_login_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed when only login shells export a mise path'
 grep -Fq 'Note: login shells select a different mise configuration' "$TEST_ROOT/install.out" || fail 'install did not report the login-only mise path'
+
+echo 'scenario: starting devsetup from a login shell cannot hide a login-only mise path'
+rm "$login_home/.config/mise/config.toml"
+for action in install doctor; do
+  env HOME="$login_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" XDG_STATE_HOME="$login_home/state" \
+    /bin/zsh -lc 'exec "$1" "$2"' zsh "$devsetup" "$action" </dev/null > "$TEST_ROOT/install.out" 2>&1 ||
+    fail "$action rejected the inherited login path"
+  grep -Fq 'Note: login shells select a different mise configuration' "$TEST_ROOT/install.out" ||
+    fail "$action missed the login-only path inherited from the caller"
+done
+[[ ! -e "$login_home/.config/mise/config.toml" ]] || fail 'checking fresh shell paths changed the active install location'
+
+echo 'scenario: two custom mise paths are compared by the files they select'
+mkdir -p "$login_home/xdg/mise"
+cp "$REPO_ROOT/home/dot_config/mise/config.toml" "$login_home/xdg/mise/config.toml"
+echo 'export XDG_CONFIG_HOME="$HOME/xdg"' > "$login_home/.zshenv"
+in_login_home install </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install rejected distinct custom paths'
+grep -Fq 'Note: login shells select a different mise configuration' "$TEST_ROOT/install.out" ||
+  fail 'install treated two custom mise configs as the same file'
+ln -s 'login config' "$login_home/alias"
+echo 'export MISE_CONFIG_DIR="$HOME/alias"' > "$login_home/.zshenv"
+in_login_home install </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install rejected an alias for the login config'
+if grep -Fq 'Note: login shells select' "$TEST_ROOT/install.out"; then fail 'install reported a symlink to the same config'; fi
+
 mv "$login_home/.zprofile.local" "$login_home/.zshenv"
 in_login_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed after moving the mise path to .zshenv'
 if grep -Fq 'Note: login shells select' "$TEST_ROOT/install.out"; then fail 'install reported a mise path that every shell exports'; fi
@@ -1134,7 +1158,8 @@ touch "$install_home/mise.toml"
 HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/custom config" \
   MISE_IGNORED_CONFIG_PATHS="$install_home/mise.toml" MISE_NODE_VERSION=caller-version MISE_PYTHON_VERSION=caller-version \
   MISE_ENV=caller-profile MISE_PROFILE=caller-profile MISE_ENVIRONMENT=caller-profile \
-  in_install_home install < /dev/null > "$TEST_ROOT/install.out" || fail 'install or doctor ignored custom mise directories'
+  in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install or doctor ignored custom mise directories'
+if grep -Fq 'Note: login shells select' "$TEST_ROOT/install.out"; then fail 'install reported a caller override as login-only'; fi
 rm "$install_home/mise.toml"
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'doctor did not complete with custom directories'
 cmp "$install_home/.config/mise/config.toml" "$install_home/custom config/config.toml" || fail 'missing custom config was not seeded'

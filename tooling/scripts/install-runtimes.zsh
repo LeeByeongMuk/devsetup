@@ -21,6 +21,12 @@ config="${global_file:-$config_dir/config.toml}"
 tilde_home="${MISE_TILDE_HOME:-$HOME}"
 [[ "$tilde_home" == /* ]] || tilde_home="$HOME"
 config="${config/#\~\//$tilde_home/}"
+# Compare the physical paths even when neither file has been created yet.
+# Quote the path as one line so a newline in its name survives the probe.
+if [[ "$1" == --config-path ]]; then
+  builtin print -r -- $'\n'"config=${(qqqq)${config:P:a}}"
+  exit 0
+fi
 layout=custom
 # Resolving .. before a symlink can hide a distinct config directory.
 [[ "${config:a}" != "${managed:a}" || "${config:P:a}" != "${managed:P:a}" ]] || layout=default
@@ -34,10 +40,6 @@ if [[ "$1" == --layout ]]; then
   # A startup file may have left an unfinished line on standard output.
   print -r -- $'\n'"$layout"
   exit 0
-fi
-# Apply chose the managed files before the login startup files ran.
-if [[ -n "${DEVSETUP_MISE_LAYOUT-}" && "$DEVSETUP_MISE_LAYOUT" != "$layout" ]]; then
-  print -u2 -r -- 'Note: login shells select a different mise configuration than other shells. Export the mise and XDG config paths in ~/.zshenv, then check mise config ls.'
 fi
 
 active_configs() {

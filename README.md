@@ -31,7 +31,7 @@ cd devsetup
 
 `install`은 기본 패키지를 확인하고 홈 설정을 적용한 뒤 mise 런타임을 설치합니다. 마지막에 `doctor`가 대화형 로그인 셸, 비로그인 대화형 셸, 비대화형 로그인 셸에서 도구의 경로와 실행 여부를 확인합니다. 설치 후 새 터미널을 열거나 `exec /bin/zsh -l`을 실행하세요. 나중에 같은 진단을 실행하려면 `./devsetup doctor`를 사용하세요.
 
-`zsh -lc`로 실행하는 작업은 `~/.zshrc`를 읽지 않으므로 `~/.zprofile`에서 설정하는 mise 경로를 확인하세요. `doctor`가 홈에서 셸마다 다른 실행 파일을 선택한다고 알리면 `~/.zshenv`에서 공통 mise 경로를 내보내고 셸별 설정을 확인하세요. `ZDOTDIR`을 별도로 지정했다면 해당 디렉터리의 시작 파일에서 홈에 적용한 설정을 불러와야 합니다.
+`zsh -lc`로 실행하는 작업은 `~/.zshrc`를 읽지 않습니다. `install`과 `doctor`는 로그인 셸을 시작한 뒤 mise 설정 경로가 달라지는지 확인합니다. 현재 터미널에서 물려받은 경로가 있으면 그 값을 뺀 상태에서도 비교합니다. 셸마다 다른 설정이나 실행 파일을 선택한다는 안내가 나오면 `~/.zshenv`에서 공통 경로를 내보내고 `mise config ls`로 확인하세요. `ZDOTDIR`을 별도로 지정했다면 해당 디렉터리의 시작 파일에서 홈에 적용한 설정을 불러와야 합니다.
 
 기존 Mac에서 pnpm 설치 중 Sigstore의 `bad protocol version` 오류가 나오면 `brew update && brew upgrade mise`로 mise를 갱신한 뒤 `./devsetup install`을 다시 실행하세요. Homebrew용 mise 2026.12.2에서 서명 검증 서버에 연결할 때 발생하던 오류가 수정됐습니다. [mise 수정 내역](https://github.com/jdx/mise/pull/16410)
 

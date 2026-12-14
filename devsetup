@@ -738,8 +738,36 @@ run_in_target_home() (
   env "${environment[@]}" "$@"
 )
 
+mise_paths_differ() {
+  local plain login script="$REPO_ROOT/tooling/scripts/install-runtimes.zsh"
+  local -a probe=(-i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 /bin/zsh)
+  plain="$(run_in_target_home "${probe[@]}" "$script" --config-path </dev/null)" || return 1
+  login="$(run_in_target_home "${probe[@]}" -l "$script" --config-path </dev/null)" || return 1
+  plain="${plain##*$'\n'}"
+  login="${login##*$'\n'}"
+  [[ "$plain" == config=* && "$login" == config=* && "$plain" != "$login" ]]
+}
+
+note_login_mise_path() (
+  local name inherited=''
+  # A login terminal may have already exported the setting from .zprofile.
+  # Compare both modes again without that inheritance. Keep explicit overrides
+  # for the actual install and runtime checks.
+  if ! mise_paths_differ; then
+    [[ "$destination" -ef "$HOME" ]] || return 0
+    for name in XDG_CONFIG_HOME MISE_CONFIG_DIR MISE_GLOBAL_CONFIG_FILE MISE_CONFIG_FILE MISE_TILDE_HOME; do
+      [[ -n "${!name+x}" ]] || continue
+      unset "$name"
+      inherited=yes
+    done
+    [[ -n "$inherited" ]] && mise_paths_differ || return 0
+  fi
+  echo 'Note: login shells select a different mise configuration than other shells. Export the mise and XDG config paths in ~/.zshenv, then check mise config ls.' >&2
+)
+
 cmd_doctor() {
   setup_paths
+  if [[ "$command_name" == doctor ]]; then note_login_mise_path; fi
   local kept_paths="${1:-}" line
   local failures=0 brew mode label tool output errors local_bin_count i bin
   local -a runtimes=(node pnpm java javac) login_bins=()
@@ -872,10 +900,11 @@ cmd_install() {
   cmd_apply kept_paths
   release_home_lock
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
+  note_login_mise_path
   # Read the target's login settings and select its home config even when a
   # startup file changes directory. Leave network/proxy settings available.
   # Stay non-interactive: ~/.zshrc may hand a terminal to another program.
-  run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 DEVSETUP_MISE_LAYOUT="$mise_layout" \
+  run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 \
     zsh -l "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise" "$REPO_ROOT/home/dot_config/mise/config.toml"
   cmd_doctor "$kept_paths"
 }
