@@ -1,5 +1,7 @@
 # Run in the target login shell, after its mise and XDG paths have been set.
 emulate -L zsh
+# An alias from a startup file must not replace a command below.
+setopt no_aliases
 set -eu
 setopt pipefail
 # A startup file can wrap cd or print from a directory hook.

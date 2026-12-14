@@ -194,6 +194,13 @@ for active in mise.toml config.local.toml config.work.toml conf.d/extra.toml con
   [[ ! -e "$directory/config.toml" ]] || fail "seeded over active $active"
 done
 
+echo 'scenario: an alias from a startup file cannot change the seeded config'
+printf '%s\n' "alias cat='echo aliased'" 'alias rm=false' > "$seed_home/.zshenv"
+run_seed "$TEST_ROOT/aliased"
+rm "$seed_home/.zshenv"
+cmp -s "$TEST_ROOT/seed.toml" "$TEST_ROOT/aliased/config.toml" || fail 'a startup alias changed the seeded config'
+[[ "$(ls -A "$TEST_ROOT/aliased")" == config.toml ]] || fail 'a startup alias left a temporary file beside the seed'
+
 echo 'scenario: a seed that cannot be copied leaves no partial file behind'
 unseeded="$TEST_ROOT/unseeded"
 if env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_CONFIG_DIR="$unseeded" /bin/zsh \
