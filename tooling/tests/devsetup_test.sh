@@ -1080,6 +1080,19 @@ has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the b
 [[ -f "$install_home/.zshrc" && -f "$install_home/mise-installed" ]] || fail 'install missed home files or runtimes'
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'install did not complete doctor'
 
+echo 'scenario: install and doctor ignore startup output and return home past a cd alias'
+cat > "$install_home/.zshenv" <<'EOF'
+print -r -- "path=$HOME/.local/bin:$HOME/.local/bin"
+print -n title
+builtin cd /
+alias cd=missing-command
+EOF
+in_install_home install </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'startup output or a cd alias broke install'
+in_install_home doctor </dev/null > "$TEST_ROOT/doctor.out" 2>&1 || fail 'startup output or a cd alias broke doctor'
+grep -Fqx 'ok: non-login interactive shell has ~/.local/bin on PATH once' "$TEST_ROOT/doctor.out" ||
+  fail 'doctor misread the interactive PATH'
+rm "$install_home/.zshenv"
+
 echo 'scenario: install uses Homebrew tools ahead of stale caller executables'
 mkdir "$TEST_ROOT/old-bin"
 ln -s /usr/bin/false "$TEST_ROOT/old-bin/mise"

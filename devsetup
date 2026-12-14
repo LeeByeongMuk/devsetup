@@ -763,8 +763,11 @@ cmd_doctor() {
       -ic) label="non-login interactive shell" ;;
       -lc) label="non-interactive login shell" ;;
     esac
+    # Keep startup output out of the report, even if it ends mid-line.
+    # Only connect stdout to the capture pipe after startup has finished.
     if ! output="$(run_in_target_home -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 zsh "$mode" '
-      [[ "$PWD" -ef "$HOME" ]] || cd -- "$HOME" || exit 1
+      builtin cd -q -- "$HOME" || exit 1
+      exec >&3 3>&-
       print -r -- "path=${(j.:.)path}"
       for tool in brew tmux mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done
       if (( $+commands[mise] )); then
@@ -791,7 +794,7 @@ cmd_doctor() {
             print -r -- "runnable=$tool=$bin"
           fi
         done
-      fi' 2>"$errors")"; then
+      fi' 3>&1 >/dev/null 2>"$errors")"; then
       bad "$label did not start"
       continue
     fi
