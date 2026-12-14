@@ -145,13 +145,26 @@ env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 XDG_CONFIG_HOME="$redirecte
 cmp -s "$TEST_ROOT/seed.toml" "$seed_home/target/.config/mise/config.toml" || fail 'seed missed the physical config home'
 [[ ! -e "$seed_home/.config/mise/config.toml" ]] || fail 'seed wrote a competing default config'
 
-echo 'scenario: mise and the seed agree on an explicit file under a custom tilde home'
-explicit_env=(env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_TILDE_HOME="$seed_home/alternate" MISE_CONFIG_FILE='~/tools/global.toml')
-explicit_config="$seed_home/alternate/tools/global.toml"
-"${explicit_env[@]}" /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise_bin" "$TEST_ROOT/seed.toml"
-cmp -s "$TEST_ROOT/seed.toml" "$explicit_config" || fail 'wrong config file for the custom tilde home'
-(cd "$seed_home" && "${explicit_env[@]}" "$mise_bin" config ls --json) | jq -e --arg path "$explicit_config" 'any(.[]; .path == $path)' >/dev/null \
-  || fail 'mise did not load the seeded global config'
+# mise releases before 2026.12.6 ignore MISE_TILDE_HOME and expand ~/ from HOME.
+honors_tilde_home() {
+  local probe="$TEST_ROOT/tilde probe"
+  mkdir -p "$probe/alternate"
+  printf '# probe\n' > "$probe/alternate/probe.toml"
+  (cd "$probe" && env -i HOME="$probe" PATH="$PATH" MISE_OFFLINE=1 MISE_TILDE_HOME="$probe/alternate" \
+    MISE_CONFIG_FILE='~/probe.toml' "$mise_bin" config ls --json) |
+    jq -e --arg path "$probe/alternate/probe.toml" 'any(.[]; .path == $path)' >/dev/null
+}
+if honors_tilde_home; then
+  echo 'scenario: mise and the seed agree on an explicit file under a custom tilde home'
+  explicit_env=(env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_TILDE_HOME="$seed_home/alternate" MISE_CONFIG_FILE='~/tools/global.toml')
+  explicit_config="$seed_home/alternate/tools/global.toml"
+  "${explicit_env[@]}" /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise_bin" "$TEST_ROOT/seed.toml"
+  cmp -s "$TEST_ROOT/seed.toml" "$explicit_config" || fail 'wrong config file for the custom tilde home'
+  (cd "$seed_home" && "${explicit_env[@]}" "$mise_bin" config ls --json) | jq -e --arg path "$explicit_config" 'any(.[]; .path == $path)' >/dev/null \
+    || fail 'mise did not load the seeded global config'
+else
+  echo 'skip: custom tilde home scenario (mise 2026.12.6 or later is required)'
+fi
 
 echo 'scenario: a newly seeded but ignored config produces an advisory'
 ignored="$seed_home/ignored/global.toml"
