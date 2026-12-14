@@ -43,7 +43,7 @@ if [[ "$1" == --layout ]]; then
 fi
 
 active_configs() {
-  "$1" config ls --json | jq -j '.[] | .path, "\u0000"'
+  "$1" config ls --json | command jq -j '.[] | .path, "\u0000"'
 }
 
 seed_mise_config() {
@@ -68,12 +68,13 @@ seed_mise_config() {
   fi
 
   # Publish a complete seed without replacing a concurrently created file.
-  mkdir -p -- "${config:h}"
+  # Shell functions from login files can still wrap commands with aliases off.
+  /bin/mkdir -p -- "${config:h}"
   local temp
-  temp="$(mktemp "${config:h}/.devsetup-mise.XXXXXX")"
+  temp="$(/usr/bin/mktemp "${config:h}/.devsetup-mise.XXXXXX")"
   {
     # ERR_EXIT ends the shell before the always block, so failures clean up first.
-    cat -- "$source_config" > "$temp" || { rm -f -- "$temp"; return 1 }
+    /bin/cat -- "$source_config" > "$temp" || { /bin/rm -f -- "$temp"; return 1 }
     if /bin/link "$temp" "$config"; then
       # Let mise resolve ignored paths, profiles and globs. Other active
       # files can still provide all required tools, so only report a note.
@@ -84,10 +85,10 @@ seed_mise_config() {
         print -u2 -r -- "Note: mise did not load $config. Check mise config ls and MISE_IGNORED_CONFIG_PATHS."
       fi
     else
-      [[ -f "$config" ]] || { rm -f -- "$temp"; return 1 }
+      [[ -f "$config" ]] || { /bin/rm -f -- "$temp"; return 1 }
     fi
   } always {
-    rm -f -- "$temp"
+    /bin/rm -f -- "$temp"
   }
 }
 

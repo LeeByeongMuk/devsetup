@@ -201,6 +201,15 @@ rm "$seed_home/.zshenv"
 cmp -s "$TEST_ROOT/seed.toml" "$TEST_ROOT/aliased/config.toml" || fail 'a startup alias changed the seeded config'
 [[ "$(ls -A "$TEST_ROOT/aliased")" == config.toml ]] || fail 'a startup alias left a temporary file beside the seed'
 
+echo 'scenario: startup functions cannot replace file operations while seeding'
+cat > "$seed_home/.zshenv" <<'EOF'
+cat() { print -r -- '# decorated output' }
+rm() { return 0 }
+EOF
+run_seed "$TEST_ROOT/wrapped"
+cmp -s "$TEST_ROOT/seed.toml" "$TEST_ROOT/wrapped/config.toml" || fail 'a shell function changed the seeded config'
+[[ "$(ls -A "$TEST_ROOT/wrapped")" == config.toml ]] || fail 'a shell function prevented seed cleanup'
+
 echo 'scenario: a seed that cannot be copied leaves no partial file behind'
 unseeded="$TEST_ROOT/unseeded"
 if env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_CONFIG_DIR="$unseeded" /bin/zsh \
@@ -208,5 +217,6 @@ if env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_CONFIG_DIR="$unseed
   fail 'seeding from a missing source succeeded'
 fi
 [[ -d "$unseeded" && -z "$(ls -A "$unseeded")" ]] || fail 'a failed seed left files in the config directory'
+rm "$seed_home/.zshenv"
 
 echo 'All mise scenarios passed.'
