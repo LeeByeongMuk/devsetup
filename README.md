@@ -35,6 +35,8 @@ cd devsetup
 
 기존 Mac에서 pnpm 설치 중 Sigstore의 `bad protocol version` 오류가 나오면 `brew update && brew upgrade mise`로 mise를 갱신한 뒤 `./devsetup install`을 다시 실행하세요. Homebrew용 mise 2026.12.2에서 서명 검증 서버에 연결할 때 발생하던 오류가 수정됐습니다. [mise 수정 내역](https://github.com/jdx/mise/pull/16410)
 
+홈 설정을 적용하려면 chezmoi 2.71.0 이상이 필요합니다. 기존 Mac에서 chezmoi의 `unknown flag` 오류가 나오면 `brew update && brew upgrade chezmoi`로 갱신한 뒤 다시 실행하세요. [chezmoi 2.71.0 변경 내역](https://github.com/twpayne/chezmoi/releases/tag/v2.71.0)
+
 기존 홈 파일과 충돌하면 `skip`으로 해당 파일을 보존하고 계속할 수 있습니다. `quit`은 설치를 중단하며, 이미 덮어쓴 파일은 백업으로 되돌릴 수 있습니다. 설치 중 건너뛴 파일은 `kept`로 표시하고 이후 별도로 실행한 `doctor`에서는 차이로 보고합니다. [복원 방법](#홈-설정-되돌리기)
 
 덮어쓰기를 선택하면 그 시점의 파일을 백업합니다. 복사하는 동안 원본 변경을 감지하면 적용을 중단합니다. 이미 바뀐 파일은 그대로 남으므로 `./devsetup diff`로 확인한 뒤 다시 적용하거나 백업에서 복원하세요.
