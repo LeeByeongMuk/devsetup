@@ -11,6 +11,7 @@ permissions:
 jobs:
   check:
     runs-on: macos-latest
+    timeout-minutes: 20
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
