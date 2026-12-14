@@ -168,13 +168,15 @@ setup_paths() {
 }
 
 setup_chezmoi() {
+  local mise_bin
   setup_paths
   chezmoi="$(find_tool chezmoi "${CHEZMOI_BIN:-}")" || fail "chezmoi is not installed; run ./devsetup packages install"
   # A config at the default location can shadow an alternate global config as
   # a project file. Only manage the default directory when mise uses it.
   # A read in .zshenv must not consume answers meant for apply.
   # A startup file that ends the shell must not end this command silently.
-  mise_layout="$(run_in_target_home /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout </dev/null)" || mise_layout=''
+  mise_bin="$(find_tool mise || true)"
+  mise_layout="$(run_in_target_home /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout "$mise_bin" </dev/null)" || mise_layout=''
   mise_layout="${mise_layout##*$'\n'}"
   [[ "$mise_layout" == default || "$mise_layout" == custom ]] ||
     fail 'could not resolve the mise configuration for the target home; check its .zshenv'
@@ -739,10 +741,11 @@ run_in_target_home() (
 )
 
 mise_paths_differ() {
-  local plain login script="$REPO_ROOT/tooling/scripts/install-runtimes.zsh"
+  local plain login
   local -a probe=(-i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 /bin/zsh)
-  plain="$(run_in_target_home "${probe[@]}" "$script" --config-path </dev/null)" || return 1
-  login="$(run_in_target_home "${probe[@]}" -l "$script" --config-path </dev/null)" || return 1
+  local -a script=("$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --config-path "$(find_tool mise || true)")
+  plain="$(run_in_target_home "${probe[@]}" "${script[@]}" </dev/null)" || return 1
+  login="$(run_in_target_home "${probe[@]}" -l "${script[@]}" </dev/null)" || return 1
   plain="${plain##*$'\n'}"
   login="${login##*$'\n'}"
   [[ "$plain" == config=* && "$login" == config=* && "$plain" != "$login" ]]

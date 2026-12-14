@@ -20,6 +20,17 @@ config="${global_file:-$config_dir/config.toml}"
 # mise expands a leading ~/ even when the variable was set literally.
 tilde_home="${MISE_TILDE_HOME:-$HOME}"
 [[ "$tilde_home" == /* ]] || tilde_home="$HOME"
+if [[ "$config" == '~/'* && "$tilde_home" != "$HOME" ]]; then
+  # Probes can run before mise is installed. When present, use the same
+  # executable as the runtime step, even under the doctor's clean PATH.
+  mise_bin="$1"
+  if [[ "$1" == --* ]]; then mise_bin="${2-}"; fi
+  if [[ -n "$mise_bin" ]]; then
+    mise_version="$(MISE_OFFLINE=1 "$mise_bin" --version)"
+    autoload -Uz is-at-least
+    is-at-least 2026.12.6 "${mise_version%% *}" || tilde_home="$HOME"
+  fi
+fi
 config="${config/#\~\//$tilde_home/}"
 # Compare the physical paths even when neither file has been created yet.
 # Quote the path as one line so a newline in its name survives the probe.

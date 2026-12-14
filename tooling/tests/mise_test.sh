@@ -156,15 +156,27 @@ honors_tilde_home() {
 }
 if honors_tilde_home; then
   echo 'scenario: mise and the seed agree on an explicit file under a custom tilde home'
-  explicit_env=(env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_TILDE_HOME="$seed_home/alternate" MISE_CONFIG_FILE='~/tools/global.toml')
   explicit_config="$seed_home/alternate/tools/global.toml"
-  "${explicit_env[@]}" /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise_bin" "$TEST_ROOT/seed.toml"
-  cmp -s "$TEST_ROOT/seed.toml" "$explicit_config" || fail 'wrong config file for the custom tilde home'
-  (cd "$seed_home" && "${explicit_env[@]}" "$mise_bin" config ls --json) | jq -e --arg path "$explicit_config" 'any(.[]; .path == $path)' >/dev/null \
-    || fail 'mise did not load the seeded global config'
+  unused_config="$seed_home/tools/global.toml"
 else
   echo 'skip: custom tilde home scenario (mise 2026.12.6 or later is required)'
+  echo 'scenario: a legacy mise resolves the explicit file under HOME'
+  explicit_config="$seed_home/tools/global.toml"
+  unused_config="$seed_home/alternate/tools/global.toml"
 fi
+explicit_env=(env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_TILDE_HOME="$seed_home/alternate" MISE_CONFIG_FILE='~/tools/global.toml')
+"${explicit_env[@]}" /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise_bin" "$TEST_ROOT/seed.toml"
+cmp -s "$TEST_ROOT/seed.toml" "$explicit_config" || fail 'wrong config file for the installed mise'
+[[ ! -e "$unused_config" ]] || fail 'seed wrote a second config that mise ignores'
+(cd "$seed_home" && "${explicit_env[@]}" "$mise_bin" config ls --json) | jq -e --arg path "$explicit_config" 'any(.[]; .path == $path)' >/dev/null \
+  || fail 'mise did not load the seeded global config'
+
+echo 'scenario: an older mise keeps the default layout for a literal tilde config'
+printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] || exit 1' 'echo "2026.12.5 macos-arm64"' > "$TEST_ROOT/old-mise"
+chmod +x "$TEST_ROOT/old-mise"
+layout="$(env -i HOME="$seed_home" MISE_TILDE_HOME="$seed_home/alternate" MISE_CONFIG_FILE='~/.config/mise/config.toml' \
+  /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout "$TEST_ROOT/old-mise" | tail -n 1)"
+[[ "$layout" == default ]] || fail 'the layout disagreed with a mise that ignores MISE_TILDE_HOME'
 
 echo 'scenario: a newly seeded but ignored config produces an advisory'
 ignored="$seed_home/ignored/global.toml"
