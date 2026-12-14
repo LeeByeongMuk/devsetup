@@ -194,4 +194,12 @@ for active in mise.toml config.local.toml config.work.toml conf.d/extra.toml con
   [[ ! -e "$directory/config.toml" ]] || fail "seeded over active $active"
 done
 
+echo 'scenario: a seed that cannot be copied leaves no partial file behind'
+unseeded="$TEST_ROOT/unseeded"
+if env -i HOME="$seed_home" PATH="$PATH" MISE_OFFLINE=1 MISE_CONFIG_DIR="$unseeded" /bin/zsh \
+    "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise_bin" "$TEST_ROOT/missing.toml" 2>/dev/null; then
+  fail 'seeding from a missing source succeeded'
+fi
+[[ -d "$unseeded" && -z "$(ls -A "$unseeded")" ]] || fail 'a failed seed left files in the config directory'
+
 echo 'All mise scenarios passed.'

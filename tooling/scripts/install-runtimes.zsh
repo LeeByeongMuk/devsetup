@@ -62,7 +62,8 @@ seed_mise_config() {
   local temp
   temp="$(mktemp "${config:h}/.devsetup-mise.XXXXXX")"
   {
-    cat -- "$source_config" > "$temp"
+    # ERR_EXIT ends the shell before the always block, so failures clean up first.
+    cat -- "$source_config" > "$temp" || { rm -f -- "$temp"; return 1 }
     if /bin/link "$temp" "$config"; then
       # Let mise resolve ignored paths, profiles and globs. Other active
       # files can still provide all required tools, so only report a note.
@@ -73,7 +74,7 @@ seed_mise_config() {
         print -u2 -r -- "Note: mise did not load $config. Check mise config ls and MISE_IGNORED_CONFIG_PATHS."
       fi
     else
-      [[ -f "$config" ]] || return 1
+      [[ -f "$config" ]] || { rm -f -- "$temp"; return 1 }
     fi
   } always {
     rm -f -- "$temp"
