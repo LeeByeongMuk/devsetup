@@ -76,6 +76,6 @@ VS Code 단축키 파일이 없으면 터미널용 `Shift+Enter`를 담은 파�
 
 로컬에서 도구가 없거나 오래되어 건너뛴 테스트는 출력에 표시됩니다. Apple Silicon Mac에서 기본 CLI와 Ghostty를 설치한 뒤 `DEVSETUP_REQUIRE_ALL_TESTS=1 make check`를 실행하면 건너뛴 테스트도 실패로 처리합니다. GitHub Actions는 이 검사에 이어 빈 임시 홈에서 `./devsetup install`로 Node·pnpm·JDK를 설치하고 `./devsetup doctor`를 다시 실행합니다. [CI 설정](.github/workflows/check.yml)
 
-공개 전에는 과거 커밋의 작성자·커미터 이메일, 삭제한 파일, 닫힌 PR도 확인하세요. 계정·인증 정보, 이메일·Git 신원 설정, 내부 주소·프로젝트명과 개인 경로는 기기에 보관하세요. [공개 전 점검](docs/TODO.md#저장소-공개)
+공개 전에는 과거 커밋의 작성자·커미터 이메일, 삭제한 파일, 닫힌 PR도 확인하세요. 계정·인증 정보, 이메일·Git 신원 설정, 내부 주소·프로젝트명, 다른 사람의 실명과 개인 경로는 기기에 보관하고 커밋 메시지와 PR 본문에도 쓰지 마세요. [공개 전 점검](docs/TODO.md#저장소-공개)
 
 [남은 작업](docs/TODO.md) · [MIT 라이선스](LICENSE)
