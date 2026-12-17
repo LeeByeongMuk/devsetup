@@ -1,0 +1,8 @@
+# VS Code owns its shortcuts once the file exists, including symlinked profiles.
+{{ if lstat (joinPath .chezmoi.destDir "Library/Application Support/Code/User/keybindings.json") -}}
+Library/Application Support/Code/User/keybindings.json
+{{ end -}}
+{{ if eq (env "DEVSETUP_MISE_LAYOUT") "custom" -}}
+.config/mise
+.config/mise/**
+{{ end -}}

@@ -9,7 +9,7 @@ help: ## 타깃 목록
 	@printf '\n설치와 적용은 ./devsetup help를 참고하세요.\n'
 
 check: ## 저장소 전체 검사 (문법, 민감 정보, 회귀 테스트)
-	./tooling/scripts/check.sh
+	BASH_ENV= ./tooling/scripts/check.sh
 
-test: ## 모든 회귀 테스트
-	@for t in tooling/tests/*_test.sh; do echo "== $$t"; "$$t" || exit 1; done; echo "all tests passed"
+# Keep the old test entry point on the same checks as CI.
+test: check

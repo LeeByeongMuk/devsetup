@@ -1,0 +1,39 @@
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install test tools
+        run: |
+          brew update
+          ./devsetup packages install
+          # Older Homebrew builds of mise cannot reach Sigstore over TLS 1.3.
+          brew upgrade --formula mise
+          brew install --cask ghostty
+      - name: Check
+        env:
+          DEVSETUP_REQUIRE_ALL_TESTS: "1"
+        run: make check
+      - name: Install and verify the base runtimes in a fresh home
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          export DEVSETUP_HOME
+          DEVSETUP_HOME="$(mktemp -d "$RUNNER_TEMP/devsetup.XXXXXX")"
+          ./devsetup install </dev/null
+          ./devsetup doctor

@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+unset CDPATH GREP_OPTIONS
+SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
 fail() { echo "test failed: $*" >&2; exit 1; }
 command -v zsh >/dev/null 2>&1 || { echo 'skip: zsh startup scenarios (zsh is not installed)'; exit 0; }
 zsh -n "$REPO_ROOT/home/dot_zprofile"
 zsh -n "$REPO_ROOT/home/dot_zshrc"
-TEST_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/devsetup-shell-test.XXXXXX")" && pwd -P)"
-trap 'rm -rf "$TEST_ROOT"' EXIT
+# Bash 3.2 accepts cd "". Stop on mktemp failure before arming cleanup.
+scratch="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/devsetup-shell-test.XXXXXX")" || exit 1
+TEST_ROOT="$(cd -P -- "${scratch:?}" && /bin/pwd -P)" || exit 1
+[[ "$TEST_ROOT" -ef "$scratch" && ! "$TEST_ROOT" -ef . ]] || exit 1
+trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 
 # Each scenario gets its own home and its own stand-in Homebrew prefix, so the
 # tools installed on this machine do not decide the result.
@@ -72,6 +76,14 @@ for flags in -lic -ic; do
     ! grep -Fxq 'activate zsh --shims' "$TEST_ROOT/full/mise.log" || fail 'the non-login shell added shims'
   fi
 done
+
+echo 'scenario: non-interactive login shells run mise shims ahead of Homebrew'
+mkdir -p "$home/.local/share/mise/shims"
+stub "$home/.local/share/mise/shims/node" 'echo node-shim'
+stub "$prefix/bin/node" 'exit 1'
+output="$(start_zsh -lc '[[ ${LOCAL_PROFILE-} == read && -z ${LOCAL_RC-} ]] && node')" || fail 'zsh -lc failed to run Node using only the login profile'
+[[ ! -s "$TEST_ROOT/stderr" ]] || fail 'zsh -lc wrote errors'
+[[ "$output" == node-shim ]] || fail 'zsh -lc did not use the Node shim'
 
 echo 'scenario: a terminal opened from a login environment does not repeat PATH entries'
 output="$(start_zsh -lic 'zsh -ic "print -r -- PATH=\$PATH"')" || fail 'the nested shell did not start'

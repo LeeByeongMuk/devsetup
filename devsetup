@@ -2,16 +2,22 @@
 # Restore a development environment on an Apple Silicon Mac.
 # Runs on the bash 3.2 that macOS ships. See `./devsetup help`.
 set -euo pipefail
+unset CDPATH GREP_OPTIONS
+# Never create group- or world-writable startup files. Keep stricter masks.
+umask go-w
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
 HOMEBREW_INSTALL_URL='https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh'
 CLEAN_PATH='/usr/bin:/bin:/usr/sbin:/sbin'
+VSCODE_KEYBINDINGS='Library/Application Support/Code/User/keybindings.json'
 
 fail() { echo "error: $*" >&2; exit 1; }
 
 usage() {
   cat <<'USAGE'
 Usage: ./devsetup COMMAND
+
+  install                   Set up base packages, home files and runtimes, then run doctor
 
 Packages
   bootstrap                 Install Homebrew when it is missing
@@ -26,7 +32,7 @@ Home files
   restore [BACKUP]          Put the files of a backup back (default: the latest)
 
 Checks
-  doctor                    Check packages, new shells and home files on this Mac
+  doctor                    Check packages, shell paths, mise runtimes and home files
 
 GROUP is base (Brewfile, the default) or apps (Brewfile.apps).
 
@@ -40,27 +46,25 @@ USAGE
 # Print the path of a tool. An explicit override must work; otherwise look on
 # PATH and then in the Homebrew prefix, which a new Mac has not put on PATH yet.
 find_tool() {
-  local name="$1" override="${2:-}" candidate
+  local name="$1" override="${2:-}" candidate path
+  local -a candidates
   if [[ -n "$override" ]]; then
-    command -v "$override" 2>/dev/null || return 1
-    return 0
+    candidates=("$override")
+  else
+    candidates=("$name" "${HOMEBREW_PREFIX:-/opt/homebrew}/bin/$name")
   fi
-  for candidate in "$name" "${HOMEBREW_PREFIX:-/opt/homebrew}/bin/$name"; do
-    if command -v "$candidate" >/dev/null 2>&1; then
-      command -v "$candidate"
+  for candidate in "${candidates[@]}"; do
+    if path="$(type -P "$candidate")" && [[ -f "$path" && -x "$path" ]]; then
+      printf '%s\n' "$path"
       return 0
     fi
   done
   return 1
 }
 
-cmd_bootstrap() {
-  local brew installer
-  if brew="$(find_tool brew "${BREW:-}")"; then
-    echo "Homebrew is already installed: $brew"
-    return 0
-  fi
-  [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail "bootstrap supports Apple Silicon macOS only"
+install_homebrew() {
+  local installer
+  [[ -z "${BREW:-}" ]] || fail "BREW does not point to an executable; check the override before installing Homebrew"
   installer="${DEVSETUP_BREW_INSTALLER:-}"
   if [[ -z "$installer" ]]; then
     downloaded_installer="$(mktemp "${TMPDIR:-/tmp}/devsetup-homebrew.XXXXXX")"
@@ -71,10 +75,22 @@ cmd_bootstrap() {
   fi
   # The installer asks for the password and installs the Command Line Tools.
   /bin/bash "$installer"
-  brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew was not found after the installer finished"
-  eval "$("$brew" shellenv bash)"
-  echo "Homebrew is ready: $("$brew" --version | sed -n 1p)"
-  echo "Next: ./devsetup packages check"
+}
+
+cmd_bootstrap() {
+  local brew shellenv version
+  [[ "$(uname -sm)" == 'Darwin arm64' ]] || fail "$command_name supports Apple Silicon macOS only"
+  if brew="$(find_tool brew "${BREW:-}")"; then
+    echo "Homebrew is already installed: $brew"
+  else
+    ( install_homebrew )  # Limit the EXIT trap for the installer to this step.
+    brew="$(find_tool brew)" || fail "Homebrew was not found after the installer finished"
+  fi
+  shellenv="$("$brew" shellenv bash)" || fail "installed Homebrew could not provide its shell environment"
+  eval "$shellenv"
+  version="$("$brew" --version)" || fail "installed Homebrew could not report its version"
+  [[ -n "$version" ]] || fail "installed Homebrew returned an empty version"
+  echo "Homebrew is ready: ${version%%$'\n'*}"
 }
 
 brewfile_for() {
@@ -85,26 +101,64 @@ brewfile_for() {
   esac
 }
 
+# Mirror bin/brew's read -r whitespace rules without evaluating brew.env.
+check_bundle_env() {
+  local file="$1" line value LC_ALL=C
+  [[ -r "$file" ]] || return 0
+  [[ -f "$file" ]] || fail "expected a regular Homebrew config file: $file"
+  while read -r line; do
+    case "$line" in
+      HOMEBREW_XDG_CONFIG_HOME=*) config="${line#*=}" ;;
+      HOMEBREW_XDG_CONFIG_HOME+=*) config+="${line#*=}" ;;
+    esac
+    [[ "$line" =~ ^HOMEBREW_BUNDLE_(FORCE_)?INSTALL_CLEANUP\+?= ]] || continue
+    value="$(tr '[:upper:]' '[:lower:]' <<< "${line#*=}")"
+    [[ "$line" != *+=* && "$value" =~ ^(0|false|no|off|nil)?$ ]] ||
+      fail "cannot safely install packages; check Bundle cleanup settings in $file"
+  done < "$file"
+}
+
+# Each Brewfile describes only part of this Mac. Never let Bundle remove
+# packages absent from this one group. brew.env is loaded after our exports.
+guard_bundle_install() {
+  local prefix="$1" config="${HOMEBREW_XDG_CONFIG_HOME:-}"
+  unset HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP HOMEBREW_BUNDLE_INSTALL_CLEANUP
+  # The first two files can redirect the user file unless XDG_CONFIG_HOME wins.
+  check_bundle_env /etc/homebrew/brew.env
+  check_bundle_env "$prefix/etc/homebrew/brew.env"
+  config="${XDG_CONFIG_HOME:-$config}"
+  if [[ -n "$config" ]]; then config="$config/homebrew"; else config="$HOME/.homebrew"; fi
+  check_bundle_env "$config/brew.env"
+}
+
 cmd_packages() {
-  local action="${1:-}" group="${2:-base}" file brew
+  local action="${1:-}" group="${2:-base}" file brew prefix
   case "$action" in
     check|install) ;;
     *) fail "usage: ./devsetup packages check|install [base|apps]" ;;
   esac
   file="$(brewfile_for "$group")"
   brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew is not installed; run ./devsetup bootstrap"
+  prefix="$("$brew" --prefix)" || fail "could not determine the Homebrew prefix"
+  [[ "$prefix" == /* ]] || fail "expected an absolute Homebrew prefix"
+  # Bundle locates editor commands like code on the caller's PATH.
+  export PATH="$prefix/bin:$PATH"
   if [[ "$action" == check ]]; then
     # A check only reads; keep Homebrew from updating itself first.
     HOMEBREW_NO_AUTO_UPDATE=1 exec "$brew" bundle check --verbose --no-upgrade --file="$file"
   fi
+  guard_bundle_install "$prefix"
   exec "$brew" bundle install --no-upgrade --file="$file"
 }
 
 # Scope both chezmoi's history and undo snapshots to one physical home.
 setup_paths() {
-  destination="${DEVSETUP_HOME:-$HOME}"
-  [[ "$destination" == /* && -d "$destination" ]] || fail "home directory must be an existing absolute path: $destination"
-  destination="$(cd "$destination" && pwd -P)"
+  local requested="${DEVSETUP_HOME:-$HOME}"
+  [[ "$requested" == /* && -d "$requested" ]] || fail "home directory must be an existing absolute path: $requested"
+  # Resolve links before .. and normalize casing on case-insensitive volumes.
+  destination="$(cd -P -- "$requested" && /bin/pwd -P)"
+  # Command substitution strips trailing newlines, which can name another home.
+  [[ "$destination" -ef "$requested" ]] || fail "could not safely resolve the home directory"
   local state_base="${XDG_STATE_HOME:-$destination/.local/state}" home_id
   [[ "$state_base" == /* ]] || fail "XDG_STATE_HOME must be absolute"
   home_id="$(printf '%s' "$destination" | shasum -a 256 | cut -d' ' -f1)"
@@ -114,19 +168,27 @@ setup_paths() {
 }
 
 setup_chezmoi() {
+  local mise_bin
   setup_paths
   chezmoi="$(find_tool chezmoi "${CHEZMOI_BIN:-}")" || fail "chezmoi is not installed; run ./devsetup packages install"
+  # A config at the default location can shadow an alternate global config as
+  # a project file. Only manage the default directory when mise uses it.
+  # A read in .zshenv must not consume answers meant for apply.
+  # A startup file that ends the shell must not end this command silently.
+  mise_bin="$(find_tool mise || true)"
+  mise_layout="$(run_in_target_home /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout "$mise_bin" </dev/null)" || mise_layout=''
+  mise_layout="${mise_layout##*$'\n'}"
+  [[ "$mise_layout" == default || "$mise_layout" == custom ]] ||
+    fail 'could not resolve the mise configuration for the target home; check its .zshenv'
   ( umask 077; mkdir -p "$state_root/chezmoi" )
-  local config="$state_root/chezmoi/config.toml"
-  [[ -e "$config" ]] || printf '%s\n' '# devsetup passes its chezmoi settings on the command line.' > "$config"
   chezmoi_args=(
-    --source "$REPO_ROOT" --destination "$destination" --config "$config"
+    --source "$REPO_ROOT" --destination "$destination" --config /dev/null --config-format toml
     --persistent-state "$state_root/chezmoi/state.boltdb" --cache "$state_root/chezmoi/cache"
     --working-tree "$REPO_ROOT" --mode file --no-pager --no-tty --use-builtin-diff --less-interactive
   )
 }
 
-chezmoi_cli() { HOME="$destination" "$chezmoi" "${chezmoi_args[@]}" "$@"; }
+chezmoi_cli() { DEVSETUP_MISE_LAYOUT="$mise_layout" HOME="$destination" "$chezmoi" "${chezmoi_args[@]}" "$@"; }
 
 # An existing parent directory belongs to the user. Omitting it from the target
 # list preserves its mode. Missing directories still get the source's mode.
@@ -147,6 +209,8 @@ run_chezmoi() {
   done <<< "$dirs"
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
+    # The shortcut seed is previewed normally but published with link(2).
+    [[ "$1" != apply || "$path" != "$VSCODE_KEYBINDINGS" ]] || continue
     target="$destination/$path"
     if [[ -e "$target" && ! -f "$target" && ! -L "$target" ]]; then
       echo "error: move the directory or special file at $target before applying" >&2
@@ -155,45 +219,225 @@ run_chezmoi() {
     targets+=("$target")
   done <<< "$entries"
   [[ ${#targets[@]} -gt 0 ]] || return 0
-  chezmoi_cli "$@" --recursive=false -- "${targets[@]}"
+  if [[ "$1" == apply ]]; then
+    apply_targets "${targets[@]}"
+  else
+    chezmoi_cli "$@" --recursive=false -- "${targets[@]}"
+  fi
 }
 
-# Keep the pre-apply snapshot and undo of one destination from racing each other.
+# Inherited ACLs can grant access even when mktemp creates mode 0700.
+private_snapshot_dir() {
+  local dir
+  dir="$(mktemp -d "$1")" || return 1
+  if ! chmod -hN "$dir"; then
+    rmdir "$dir"
+    return 1
+  fi
+  printf '%s\n' "$dir"
+}
+
+# Only relax the Locked flag and ACLs on the disposable copy.
+discard_copy() {
+  if ! rm -f "$1" 2>/dev/null; then
+    chflags -h nouchg,nouappnd "$1" || return 1
+    chmod -hN "$1" || return 1
+    rm -f "$1" || return 1
+  fi
+}
+
+# Work inside the original directory. Its old path may now lead elsewhere.
+discard_from_dir() (
+  cd -P -- "${1%/*}" || exit 1
+  [[ "$(stat -f '%d:%i' .)" == "$2" ]] || exit 1
+  discard_copy "./${1##*/}"
+)
+
+file_acl() { LC_ALL=C /bin/ls -bden "$1" | tail -n +2; }
+
+# cp -p drops inherited ACLs and ACLs on links. Stream a single file with
+# Apple's native metadata. Disable tar's separate NFSv4 ACL translation.
+copy_home_entry() {
+  local source="$1" copy="$2" original copied parent_id failed=0
+  shift 2
+  parent_id="$(stat -Lf '%d:%i' "${copy%/*}")" || return 1
+  original="$(file_acl "$source")" || return 1
+  # macOS tar treats ._ names as AppleDouble metadata and skips the file.
+  if [[ -n "$original" && "${source##*/}" != ._* ]]; then
+    /usr/bin/tar --mac-metadata --no-acls --no-recursion -cf - -C "${source%/*}" -- "./${source##*/}" |
+      /usr/bin/tar --mac-metadata --no-acls --numeric-owner --same-owner -xpf - -C "${copy%/*}" "$@"
+  else
+    cp -Pp "$source" "$copy"
+  fi || failed=1
+  if [[ "$failed" -eq 0 ]]; then
+    [[ "$(stat -Lf '%d:%i' "${copy%/*}")" == "$parent_id" ]] || return 1
+    if copied="$(file_acl "$copy")" && [[ "$copied" == "$original" ]]; then return 0; fi
+    echo "error: could not preserve the ACL on $source" >&2
+  fi
+  # A short write can leave a truncated file beside valid recovery copies.
+  discard_from_dir "$copy" "$parent_id"
+  return 1
+}
+
+# Save the file immediately before each possible write. After a conflict the
+# caller may wait for an answer while an editor changes this or a later file.
+apply_one() {
+  local target="$1" path="$2" option="$3" kind=new mode=- saved='' code=0 error changed=0 before=absent
+  conflict=0
+  ( check_parents "$destination" "$path" ) || return 1
+  if [[ ! -d "${target%/*}" ]]; then
+    echo "error: expected a parent directory for $target" >&2
+    return 1
+  fi
+  if grep -Fxq -- "$path" <<< "$dirs"; then
+    if [[ -L "$target" || ( -e "$target" && ! -d "$target" ) ]]; then
+      echo "error: expected an ordinary parent directory at $target; move it before applying" >&2
+      return 1
+    fi
+    [[ ! -d "$target" ]] || return 0
+  elif [[ -L "$target" || -f "$target" ]]; then
+    if [[ -z "$staging" ]]; then
+      ( umask 077; mkdir -p "$backups_root" ) || return 1
+      # Reserve the full length of YYYYMMDD-HHMMSS-000001 before writing.
+      # Renaming a shorter stage could make a saved path exceed PATH_MAX.
+      staging="$(private_snapshot_dir "$backups_root/.pending.XXXXXXXXXXXXX")" || return 1
+      staging_id="$(stat -f '%d:%i' "$staging")" || return 1
+    fi
+    saved="$staging/files/$path"
+    mkdir -p "$(dirname "$saved")" || return 1
+    before="$(target_state "$target")" || return 1
+    copy_home_entry "$target" "$saved" || return 1
+    if [[ -L "$saved" ]]; then
+      kind='link'
+    else
+      kind='file'
+      mode="$(stat -f '%Lp' "$saved")" || return 1
+    fi
+  elif [[ -e "$target" ]]; then
+    echo "error: move the directory or special file at $target before applying" >&2
+    return 1
+  fi
+
+  # A save or directory swap while copying invalidates the snapshot.
+  if ! ( check_parents "$destination" "$path" ) ||
+      [[ "$(target_state "$target")" != "$before" || "$interrupted" -ne 0 ]]; then
+    [[ -z "$saved" ]] || discard_copy "$saved" || return 1
+    [[ "$interrupted" -eq 0 ]] || return "$interrupted"
+    echo "error: $path changed during apply; review it before retrying" >&2
+    return 1
+  fi
+  error="$(chezmoi_cli apply --recursive=false "$option" -- "$target" 2>&1)" || code=$?
+  if [[ -n "$saved" ]]; then
+    if matches_backup "$kind" "$mode" "$saved" "$target"; then
+      discard_copy "$saved" || return 1
+    else
+      # Even a failed apply can have written the target before reporting an error.
+      changed=1
+      modified_entries+="$kind"$'\t'"$mode"$'\t'"$path"$'\n'
+    fi
+  elif [[ -e "$target" || -L "$target" ]]; then
+    changed=1
+    new_entries+="new"$'\t-'$'\t'"$path"$'\n'
+  fi
+  # Only an unchanged target can be an unanswered conflict.
+  if [[ "$option" == --error-on-conflict && "$code" -eq 1 && -z "$error" && "$changed" -eq 0 ]]; then
+    conflict=1
+    return 0
+  fi
+  if [[ "$code" -ne 0 && -z "$error" ]]; then error="error: chezmoi apply failed for $path"; fi
+  [[ -z "$error" ]] || printf '%s\n' "$error" >&2
+  return "$code"
+}
+
+apply_targets() {
+  local target path parent conflict answer bulk=''
+  for target do
+    [[ "$interrupted" -eq 0 ]] || return "$interrupted"
+    path="${target#"$destination"/}"
+    # An explicit child target must not re-create a parent the user skipped.
+    parent="${path%/*}"
+    if [[ "$parent" != "$path" ]] && grep -Fxq -- "$parent" <<< "$preserved_paths"; then
+      preserved_paths+="$path"$'\n'
+      continue
+    fi
+    apply_one "$target" "$path" --error-on-conflict || return $?
+    [[ "$conflict" -eq 1 ]] || continue
+    while :; do
+      [[ "$interrupted" -eq 0 ]] || return "$interrupted"
+      answer="$bulk"
+      if [[ -z "$answer" ]]; then
+        printf '%s differs (diff/overwrite/all-overwrite/skip/Skip-conflicts/quit)? ' "$path" >&2
+        IFS= read -r answer || { echo 'Home apply stopped at the conflict prompt.' >&2; return 1; }
+      fi
+      case "$answer" in
+        d|diff) chezmoi_cli diff --recursive=false -- "$target" || return 1 ;;
+        q|quit) echo 'Home apply stopped at the conflict prompt.' >&2; return 1 ;;
+        s|skip|S|Skip-conflicts)
+          if [[ "$answer" == S || "$answer" == Skip-conflicts ]]; then bulk=skip; fi
+          preserved_paths+="$path"$'\n'
+          break ;;
+        o|overwrite|a|all-overwrite)
+          if [[ "$answer" == a || "$answer" == all-overwrite ]]; then bulk=overwrite; fi
+          apply_one "$target" "$path" --force || return $?
+          break ;;
+      esac
+    done
+  done
+}
+
+# Work inside the verified physical directory. link(2) publishes the complete
+# file only if no editor has already created that name during an apply prompt.
+seed_vscode_keybindings() {
+  local relative_parent="${VSCODE_KEYBINDINGS%/*}" name="${VSCODE_KEYBINDINGS##*/}" parent temp temp_id
+  parent="${destination%/}/$relative_parent"
+  if [[ ! -e "$parent" && ! -L "$parent" ]]; then
+    if grep -Fxq -- "$relative_parent" <<< "$preserved_paths"; then
+      preserved_paths+="$VSCODE_KEYBINDINGS"$'\n'
+      return 0
+    fi
+    echo "error: the VS Code settings directory went missing during apply: $parent" >&2
+    return 1
+  fi
+  seed_created="$(
+    cd -P -- "$parent" || exit 1
+    [[ "$PWD" == "$parent" ]] || fail "unsafe parent for VS Code shortcuts: $parent"
+    [[ ! -e "$name" && ! -L "$name" ]] || exit 0
+    temp="$(mktemp -d .devsetup-keybindings.XXXXXX)" || exit 1
+    temp_id="$(stat -f '%d:%i' "$temp")" || exit 1
+    trap 'discard_from_dir "$temp/seed" "$temp_id" && rmdir "$temp"' EXIT
+    cp "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/keybindings.json" "$temp/seed" || exit 1
+    check_parents "$destination" "$VSCODE_KEYBINDINGS"
+    [[ . -ef "$parent" && "$(stat -f '%d:%i' "$temp")" == "$temp_id" ]] || fail "VS Code settings directory changed during apply: $parent"
+    if /bin/link "$temp/seed" "$name" 2>/dev/null; then
+      echo yes
+    elif [[ ! -e "$name" && ! -L "$name" ]]; then
+      fail "could not create VS Code shortcuts at $parent/$name"
+    fi
+  )"
+}
+
+# Lock the home itself across XDG_STATE_HOME changes. Keep home.lock for
+# compatibility with earlier versions and release both when the shell exits.
 try_home_lock() {
   ( umask 077; mkdir -p "$state_root" ) || return 1
-  exec 9>>"$state_root/home.lock" || return 1
-  # The shell keeps fd 9 open. Its flock is released even if the process dies.
-  /usr/bin/perl -MFcntl=:flock -e '
+  exec 8<"$destination" 9>>"$state_root/home.lock" || return 1
+  if ! /usr/bin/perl -MFcntl=:flock -e '
+    open my $home, "<&=8" or die "open home fd: $!";
     open my $lock, ">&=9" or die "open lock fd: $!";
+    flock($home, LOCK_EX | LOCK_NB) or exit 1;
     flock($lock, LOCK_EX | LOCK_NB) or exit 1;
-  '
+  '; then
+    release_home_lock
+    return 1
+  fi
+}
+
+release_home_lock() {
+  exec 8<&- 9>&-
 }
 
 lock_home() {
-  try_home_lock || fail "cannot lock $destination for apply or restore; check for an active operation"
-}
-
-# Stage the original files before chezmoi asks which changes to apply.
-stage_backup() {
-  local status_output="$1" line action path target
-  while IFS= read -r line; do
-    action="${line:1:1}"
-    [[ "$action" == M || "$action" == D ]] || continue
-    path="${line:3}"
-    target="$destination/$path"
-    if [[ -z "$staging" ]]; then
-      ( umask 077; mkdir -p "$backups_root" )
-      staging="$(mktemp -d "$backups_root/.pending.XXXXXX")"
-    fi
-    mkdir -p "$staging/files/$(dirname "$path")"
-    [[ -L "$target" || -f "$target" ]] || fail "expected an existing file at $target"
-    cp -Pp "$target" "$staging/files/$path"
-    if [[ -L "$target" ]]; then
-      printf 'link\t-\t%s\n' "$path"
-    else
-      printf 'file\t%s\t%s\n' "$(stat -f '%Lp' "$target")" "$path"
-    fi >> "$staging/candidates.tsv"
-  done <<< "$status_output"
+  try_home_lock || fail "cannot lock $destination for apply or restore; check permissions and active operations"
 }
 
 matches_backup() {
@@ -207,28 +451,17 @@ matches_backup() {
 
 # Publish only changes chezmoi actually made, including after a partial apply.
 finish_backup() {
-  local status_output="$1" kind mode path target saved line base name sequence=0
+  local base name sequence=0
   [[ -n "$staging" ]] || return 0
-  while IFS=$'\t' read -r kind mode path; do
-    target="$destination/$path"
-    saved="$staging/files/$path"
-    if matches_backup "$kind" "$mode" "$saved" "$target"; then
-      rm -f "$saved"
-    else
-      printf '%s\t%s\t%s\n' "$kind" "$mode" "$path" >> "$staging/manifest.tsv"
-    fi
-  done < "$staging/candidates.tsv"
-  rm "$staging/candidates.tsv"
-  if [[ ! -s "$staging/manifest.tsv" ]]; then
+  [[ -n "$staging_id" && "$(stat -f '%d:%i' "$staging")" == "$staging_id" ]] || fail "backup directory changed during apply: $staging"
+  if [[ -z "$modified_entries" ]]; then
     rm -r "$staging"
     return 0
   fi
-  while IFS= read -r line; do
-    [[ "${line:1:1}" == A ]] || continue
-    path="${line:3}"
-    [[ -e "$destination/$path" || -L "$destination/$path" ]] || continue
-    printf 'new\t-\t%s\n' "$path" >> "$staging/manifest.tsv"
-  done <<< "$status_output"
+  if [[ "$seed_created" == yes ]]; then
+    new_entries+="new"$'\t-'$'\t'"$VSCODE_KEYBINDINGS"$'\n'
+  fi
+  printf '%s%s' "$modified_entries" "$new_entries" > "$staging/manifest.tsv"
   base="$(date +%Y%m%d-%H%M%S)"
   name="$base"
   while [[ -e "$backups_root/$name" ]]; do
@@ -243,25 +476,29 @@ finish_backup() {
 cmd_apply() {
   setup_chezmoi
   lock_home
-  local status_output staging='' result=0 interrupted=0
+  local status_output staging='' staging_id='' result=0 interrupted=0 seed_created=''
+  local preserved_paths='' modified_entries='' new_entries=''
   status_output="$(run_chezmoi status)"
   if [[ -z "$status_output" ]]; then
     echo "Home files already match this repository."
     return 0
   fi
-  # Until staging finishes, chezmoi has not written any destination files.
-  trap '[[ -z "${staging:-}" ]] || rm -r "$staging"' EXIT
-  stage_backup "$status_output"
-  trap - EXIT
   # An interrupt at a later conflict prompt can follow successful writes.
   # Allow the foreground chezmoi to exit, then finish the undo manifest.
-  trap 'interrupted=130' INT
-  trap 'interrupted=143' TERM
-  trap 'interrupted=129' HUP
+  # Bash 3.2 can resume a pending read after a trap. Give it EOF.
+  trap 'interrupted=130; exec </dev/null' INT
+  trap 'interrupted=143; exec </dev/null' TERM
+  trap 'interrupted=129; exec </dev/null' HUP
   run_chezmoi apply || result=$?
-  finish_backup "$status_output"
+  if [[ "$result" -eq 0 && "$interrupted" -eq 0 ]]; then
+    seed_vscode_keybindings || result=$?
+  fi
+  finish_backup
   trap - INT TERM HUP
   [[ "$interrupted" -eq 0 ]] || return "$interrupted"
+  if [[ "$result" -eq 0 && -n "${1:-}" ]]; then
+    printf -v "$1" '%s' "$preserved_paths"
+  fi
   return "$result"
 }
 
@@ -276,13 +513,35 @@ report_interrupted_backups() {
   return "$found"
 }
 
+# Names use local time and an editor can change a manifest's mtime. The
+# home lock serializes backup creation, so prefer the directory birth time.
+completed_backups() (
+  local dir name timestamp
+  export LC_ALL=C
+  for dir in "$backups_root"/*; do
+    name="${dir##*/}"
+    [[ "$name" =~ ^[0-9]{8}-[0-9]{6}(-[0-9]{6,})?$ && ( -d "$dir" || -L "$dir" ) ]] || continue
+    if [[ -L "$dir" || -L "$dir/files" || ! -d "$dir/files" || -L "$dir/manifest.tsv" ||
+          ! -f "$dir/manifest.tsv" || ! -s "$dir/manifest.tsv" ]] || ! read_manifest "$dir/manifest.tsv" >/dev/null; then
+      echo "Incomplete backup: inspect $dir" >&2
+      [[ "${1:-}" != latest ]] || return 1
+      continue
+    fi
+    timestamp="$(stat -f '%FB' "$dir")" || return 1
+    case "$timestamp" in
+      0|0.*|-*) timestamp="$(stat -f '%Fm' "$dir/manifest.tsv")" || return 1 ;;
+    esac
+    printf '%s %s\n' "$timestamp" "$name"
+  done | sort -n | cut -d' ' -f2-
+)
+
 cmd_backups() {
   setup_paths
   [[ -d "$backups_root" ]] || return 0
   if try_home_lock; then
     report_interrupted_backups || :
   fi
-  ls -1 "$backups_root"
+  completed_backups
 }
 
 check_parents() {
@@ -290,24 +549,36 @@ check_parents() {
   while [[ "$path" == */* ]]; do
     path="${path%/*}"
     parent="$root/$path"
-    [[ ! -L "$parent" && ( ! -e "$parent" || -d "$parent" ) ]] || fail "unsafe parent in restore: $parent"
+    [[ ! -L "$parent" && ( ! -e "$parent" || -d "$parent" ) ]] || fail "unsafe parent directory: $parent"
   done
+}
+
+# Bash read collapses adjacent tabs and skips an unterminated last row.
+# Check the original bytes and keep one snapshot for both restore passes.
+read_manifest() {
+  /usr/bin/perl -ne '
+    /\A(?:(?:file|dir)\t[0-7]{1,4}|(?:link|new)\t-)\t([^\x00\t\r\n]+)\n\z/ or exit 1;
+    exit 1 if $seen{$1}++;
+    s/\Afile\t0+(?=[0-7])/file\t/;
+    print;
+  ' < "$1"
 }
 
 validate_restore_entry() {
   local kind="$1" mode="$2" path="$3" target saved
-  [[ -n "$path" && "$path" != /* && "/$path/" != */../* && "/$path/" != */./* ]] || fail "unsafe path in backup: $path"
+  [[ "/$path/" != *//* && "/$path/" != */../* && "/$path/" != */./* ]] || fail "unsafe path in backup: $path"
   [[ "$kind" != new ]] || return 0
   check_parents "$destination" "$path"
   target="$destination/$path"
   case "$kind" in
     file|link)
-      check_parents "$backup_dir/files" "$path"
+      check_parents "$backup_dir" "files/$path"
       saved="$backup_dir/files/$path"
       if [[ "$kind" == link ]]; then
         [[ -L "$saved" ]] || fail "missing link in backup: $path"
       else
         [[ -f "$saved" && ! -L "$saved" ]] || fail "missing file in backup: $path"
+        [[ "$(stat -f '%Lp' "$saved")" == "$mode" ]] || fail "file mode differs from backup manifest: $path"
       fi
       [[ ! -e "$target" || -L "$target" || -f "$target" ]] || fail "move the directory or special file at $target before restoring"
       ;;
@@ -316,16 +587,62 @@ validate_restore_entry() {
   esac
 }
 
+# Ignore access time (reading the files can change it). Drop ls's filename
+# line and hash the ACL and hex-encoded xattrs, including on dangling links.
+restore_metadata_digest() {
+  {
+    stat -f '%p %u %g %f %z %Fm' "$1" &&
+      file_acl "$1" &&
+      xattr -lsx "$1"
+  } | shasum -a 256
+}
+
+# Detect both an editor replacing a file and an in-place save while copying.
+# macOS stat defaults to lstat, including for dangling links.
+target_state() {
+  if [[ -L "$1" || -f "$1" ]]; then
+    stat -f '%d:%i:%z:%Fm:%Fc' "$1"
+  elif [[ ! -e "$1" ]]; then
+    echo absent
+  else
+    return 1
+  fi
+}
+
+restore_entry() (
+  local path="$1" before="$2" parent="${target%/*}" name="./${target##*/}" tempdir temp_id
+  mkdir -p "$parent"
+  cd -P -- "$parent" || exit 1
+  [[ "$PWD" == "$parent" ]] || fail "unsafe parent in restore: $parent"
+  tempdir="$(private_snapshot_dir ./.devsetup-restore.XXXXXX)"
+  temp_id="$(stat -f '%d:%i' "$tempdir")"
+  trap 'discard_from_dir "$tempdir/entry" "$temp_id" && rmdir "$tempdir"' EXIT
+  # S keeps the rename from changing a symlink's destination.
+  copy_home_entry "$backup_dir/files/$path" "$tempdir/entry" -s ',^.*$,entry,S' || fail "could not restore $path"
+  check_parents "$destination" "$path"
+  if [[ ! . -ef "$parent" || "$(stat -f '%d:%i' "$tempdir")" != "$temp_id" ||
+        "$(target_state "$name")" != "$before" ]]; then
+    fail "$path changed during restore; review it before retrying"
+  fi
+  if [[ "$before" == absent ]]; then
+    # mv -n also succeeds when it skips a newly created destination.
+    mv -nh "$tempdir/entry" "$name"
+    [[ ! -e "$tempdir/entry" && ! -L "$tempdir/entry" ]] || fail "$path appeared during restore"
+  else
+    mv -fh "$tempdir/entry" "$name" || fail "could not restore $path"
+  fi
+)
+
 cmd_restore() {
   setup_paths
   lock_home
-  local name="${1:-}" backup_dir kind mode path target tempdir
-  local snapshot
+  local name="${1:-}" backup_dir manifest kind mode path target
+  local snapshot saved_metadata target_metadata recovery='' before
   if [[ -z "$name" ]]; then
     if report_interrupted_backups; then
       fail "review the interrupted backup first; give a completed backup name to restore it explicitly"
     fi
-    [[ -d "$backups_root" ]] && name="$(ls -1 "$backups_root" | LC_ALL=C sort | tail -n 1)"
+    name="$(completed_backups latest | tail -n 1)" || fail "could not select the latest backup; give a completed backup name explicitly"
     [[ -n "$name" ]] || fail "no backup found in $backups_root"
     backup_dir="$backups_root/$name"
   else
@@ -343,41 +660,120 @@ cmd_restore() {
       done
     fi
   fi
-  [[ -f "$backup_dir/manifest.tsv" ]] || fail "backup not found: $name"
+  [[ ! -L "$backup_dir" && -f "$backup_dir/manifest.tsv" && ! -L "$backup_dir/manifest.tsv" ]] || fail "backup not found: $name"
+  manifest="$(read_manifest "$backup_dir/manifest.tsv")" || fail "invalid or incomplete backup manifest: $name"
+  [[ -n "$manifest" ]] || fail "empty backup manifest: $name"
   while IFS=$'\t' read -r kind mode path; do
     validate_restore_entry "$kind" "$mode" "$path"
-  done < "$backup_dir/manifest.tsv"
+  done <<< "$manifest"
   while IFS=$'\t' read -r kind mode path; do
     # A previous entry in a legacy manifest may just have restored a symlink.
     validate_restore_entry "$kind" "$mode" "$path"
     target="$destination/$path"
     case "$kind" in
       file|link)
-        mkdir -p "$(dirname "$target")"
-        tempdir="$(mktemp -d "$(dirname "$target")/.devsetup-restore.XXXXXX")"
-        if ! cp -Pp "$backup_dir/files/$path" "$tempdir/entry" || ! mv -fh "$tempdir/entry" "$target"; then
-          rm -r "$tempdir"
-          fail "could not restore $path"
+        if matches_backup "$kind" "$mode" "$backup_dir/files/$path" "$target" &&
+            saved_metadata="$(restore_metadata_digest "$backup_dir/files/$path")" &&
+            target_metadata="$(restore_metadata_digest "$target")" &&
+            [[ "$saved_metadata" == "$target_metadata" ]]; then
+          echo "already restored: $path"
+          continue
         fi
-        rmdir "$tempdir"
+        # Older manifests do not record what apply wrote. Save anything the
+        # restore will replace, including a link whose destination is missing.
+        before="$(target_state "$target")" || fail "cannot inspect $path before restoring"
+        if [[ "$before" != absent ]]; then
+          if [[ -z "$recovery" ]]; then
+            recovery="$(private_snapshot_dir "$state_root/before-restore.XXXXXX")"
+            echo "Pre-restore files: $recovery"
+          fi
+          check_parents "$recovery" "$path"
+          [[ ! -e "$recovery/$path" && ! -L "$recovery/$path" ]] || fail "duplicate recovery path: $path"
+          mkdir -p "$(dirname "$recovery/$path")"
+          copy_home_entry "$target" "$recovery/$path" || fail "could not preserve $path before restoring"
+        fi
+        restore_entry "$path" "$before"
         echo "restored: $path"
         ;;
       dir) chmod "$mode" "$target"; echo "restored mode $mode: $path" ;;
       new) echo "left in place (added by apply): $path" ;;
     esac
-  done < "$backup_dir/manifest.tsv"
+  done <<< "$manifest"
 }
 
-# Start zsh the way a new terminal would, without this process's environment.
-# HOMEBREW_PREFIX passes through so a non-default prefix is checked as used.
-clean_zsh() {
-  env -i HOME="$destination" USER="${USER:-}" LOGNAME="${LOGNAME:-}" TERM="${TERM:-xterm-256color}" \
-    ${HOMEBREW_PREFIX:+HOMEBREW_PREFIX="$HOMEBREW_PREFIX"} PATH="$CLEAN_PATH" zsh "$@"
+# Use a fresh environment for shell diagnostics and keep network settings for
+# installation. Both commands resolve mise's directories for the same home.
+run_in_target_home() (
+  local name
+  local -a environment=("HOME=$destination")
+  if [[ "$1" == -i ]]; then
+    shift
+    environment=(-i "HOME=$destination" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}" "TERM=${TERM:-xterm-256color}")
+    if [[ -n "${HOMEBREW_PREFIX:-}" ]]; then environment+=("HOMEBREW_PREFIX=$HOMEBREW_PREFIX"); fi
+    if [[ "$destination" -ef "$HOME" ]]; then
+      if [[ -n "${ZDOTDIR+x}" ]]; then environment+=("ZDOTDIR=$ZDOTDIR"); fi
+      # Keep the same config search paths when starting with a fresh PATH.
+      for name in ${!XDG_@} ${!MISE_@}; do
+        case "$name" in
+          XDG_*_HOME|MISE_*_DIR|MISE_TILDE_HOME|MISE_CONFIG_FILE|MISE_GLOBAL_CONFIG_FILE|\
+          MISE_GLOBAL_CONFIG_ROOT|MISE_SYSTEM_CONFIG_FILE|MISE_IGNORED_CONFIG_PATHS|MISE_CEILING_PATHS)
+            environment+=("$name=${!name}") ;;
+        esac
+      done
+    fi
+  else
+    # Start the target shell outside any mise environment selected by the caller.
+    # mise reads all three names.
+    unset MISE_ENV MISE_PROFILE MISE_ENVIRONMENT
+    # Any tool selected by "mise shell" can otherwise be installed here.
+    for name in ${!MISE_@}; do
+      if [[ "$name" == MISE_*_VERSION ]]; then unset "$name"; fi
+    done
+    for name in ${!__MISE_@}; do unset "$name"; done
+    if [[ ! "$destination" -ef "$HOME" ]]; then
+      # A separate target home must not install into the invoking user's store.
+      unset ZDOTDIR
+      for name in ${!XDG_@} ${!MISE_@}; do unset "$name"; done
+    fi
+  fi
+  cd "$destination" || return 1
+  env "${environment[@]}" "$@"
+)
+
+mise_paths_differ() {
+  local plain login
+  local -a probe=(-i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 /bin/zsh)
+  local -a script=("$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --config-path "$(find_tool mise || true)")
+  plain="$(run_in_target_home "${probe[@]}" "${script[@]}" </dev/null)" || return 1
+  login="$(run_in_target_home "${probe[@]}" -l "${script[@]}" </dev/null)" || return 1
+  plain="${plain##*$'\n'}"
+  login="${login##*$'\n'}"
+  [[ "$plain" == config=* && "$login" == config=* && "$plain" != "$login" ]]
 }
+
+note_login_mise_path() (
+  local name inherited=''
+  # A login terminal may have already exported the setting from .zprofile.
+  # Compare both modes again without that inheritance. Keep explicit overrides
+  # for the actual install and runtime checks.
+  if ! mise_paths_differ; then
+    [[ "$destination" -ef "$HOME" ]] || return 0
+    for name in XDG_CONFIG_HOME MISE_CONFIG_DIR MISE_GLOBAL_CONFIG_FILE MISE_CONFIG_FILE MISE_TILDE_HOME; do
+      [[ -n "${!name+x}" ]] || continue
+      unset "$name"
+      inherited=yes
+    done
+    [[ -n "$inherited" ]] && mise_paths_differ || return 0
+  fi
+  echo 'Note: login shells select a different mise configuration than other shells. Export the mise and XDG config paths in ~/.zshenv, then check mise config ls.' >&2
+)
 
 cmd_doctor() {
   setup_paths
-  local failures=0 brew mode label tool output errors local_bin_count
+  if [[ "$command_name" == doctor ]]; then note_login_mise_path; fi
+  local kept_paths="${1:-}" line
+  local failures=0 brew mode label tool output errors local_bin_count i bin
+  local -a runtimes=(node pnpm java javac) login_bins=()
   ok() { echo "ok: $*"; }
   bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
@@ -392,10 +788,44 @@ cmd_doctor() {
   fi
 
   errors="$(mktemp "${TMPDIR:-/tmp}/devsetup-doctor.XXXXXX")"
-  for mode in -lic -ic; do
-    label="login shell"
-    [[ "$mode" == -lic ]] || label="non-login interactive shell"
-    if ! output="$(clean_zsh "$mode" 'print -r -- "path=${(j.:.)path}"; for tool in brew tmux mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done' 2>"$errors")"; then
+  for mode in -lic -ic -lc; do
+    case "$mode" in
+      -lic) label="login shell" ;;
+      -ic) label="non-login interactive shell" ;;
+      -lc) label="non-interactive login shell" ;;
+    esac
+    # Keep startup output out of the report, even if it ends mid-line.
+    # Only connect stdout to the capture pipe after startup has finished.
+    if ! output="$(run_in_target_home -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 zsh "$mode" '
+      builtin cd -q -- "$HOME" || exit 1
+      exec >&3 3>&-
+      print -r -- "path=${(j.:.)path}"
+      for tool in brew tmux mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done
+      if (( $+commands[mise] )); then
+        java_dir=
+        for tool in node pnpm java javac; do
+          bin="$(command mise which "$tool" 2>/dev/null)" || continue
+          [[ -x "$bin" ]] || continue
+          flag=--version
+          if [[ "$tool" == java || "$tool" == javac ]]; then
+            # Exclude macOS launchers and a compiler from a different JDK.
+            [[ ! "$bin" -ef "/usr/bin/$tool" ]] || continue
+            if [[ "$tool" == java ]]; then
+              java_dir="${bin:A:h}"
+            else
+              [[ -n "$java_dir" && "${bin:A:h}" -ef "$java_dir" ]] || continue
+            fi
+            flag=-version
+          fi
+          # Unix mise shims point at mise itself. Compare inodes to allow
+          # version aliases and shims while rejecting unrelated PATH entries.
+          if resolved="$(whence "$tool")" && [[ "$resolved" == /* ]] &&
+            [[ "$resolved" -ef "$bin" || "$resolved" -ef "${commands[mise]}" ]] &&
+            "$resolved" "$flag" >/dev/null 2>&1; then
+            print -r -- "runnable=$tool=$bin"
+          fi
+        done
+      fi' 3>&1 >/dev/null 2>"$errors")"; then
       bad "$label did not start"
       continue
     fi
@@ -406,11 +836,32 @@ cmd_doctor() {
         bad "$label does not find $tool"
       fi
     done
-    local_bin_count="$(grep '^path=' <<< "$output" | tr ':' '\n' | sed 's/^path=//' | grep -c -x -F "$destination/.local/bin" || true)"
-    if [[ "$local_bin_count" == 1 ]]; then
-      ok "$label has ~/.local/bin on PATH once"
-    else
-      bad "$label has ~/.local/bin on PATH $local_bin_count times"
+    if grep -q '^mise=/' <<< "$output"; then
+      for i in "${!runtimes[@]}"; do
+        tool="${runtimes[$i]}"
+        bin="$(sed -n "s/^runnable=$tool=//p" <<< "$output")"
+        if [[ -n "$bin" ]]; then
+          ok "$label runs the mise-managed $tool"
+          if [[ "$mode" == -lic ]]; then
+            login_bins[$i]="$bin"
+          elif [[ -n "${login_bins[$i]-}" && ! "$bin" -ef "${login_bins[$i]}" ]]; then
+            echo "Note: $label selects a different $tool at home than the interactive login shell. Export shared mise paths in ~/.zshenv." >&2
+          fi
+        elif [[ "$tool" == javac ]]; then
+          bad "$label could not run the mise-managed javac; select a full JDK with java and javac in the same bin directory"
+        else
+          bad "$label could not run the mise-managed $tool; check mise config ls, mise install and PATH"
+        fi
+      done
+    fi
+    # Only the interactive .zshrc adds ~/.local/bin.
+    if [[ "$mode" != -lc ]]; then
+      local_bin_count="$(grep '^path=' <<< "$output" | tr ':' '\n' | sed 's/^path=//' | grep -c -x -F "$destination/.local/bin" || true)"
+      if [[ "$local_bin_count" == 1 ]]; then
+        ok "$label has ~/.local/bin on PATH once"
+      else
+        bad "$label has ~/.local/bin on PATH $local_bin_count times"
+      fi
     fi
     if [[ -s "$errors" ]]; then
       bad "$label writes errors while starting"
@@ -425,7 +876,13 @@ cmd_doctor() {
     elif [[ -z "$output" ]]; then
       ok "home files match this repository"
     else
-      bad "home files differ; run ./devsetup diff"
+      while IFS= read -r line; do
+        if grep -Fxq -- "${line:3}" <<< "$kept_paths"; then
+          echo "kept: ${line:3}"
+        else
+          bad "home files differ: ${line:3}; run ./devsetup diff"
+        fi
+      done <<< "$output"
     fi
   else
     bad "chezmoi is not installed; run ./devsetup packages install"
@@ -436,6 +893,23 @@ cmd_doctor() {
     return 1
   fi
   echo "All doctor checks passed."
+}
+
+cmd_install() {
+  local mise kept_paths=''
+  setup_paths
+  cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
+  ( cmd_packages install )
+  cmd_apply kept_paths
+  release_home_lock
+  mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
+  note_login_mise_path
+  # Read the target's login settings and select its home config even when a
+  # startup file changes directory. Leave network/proxy settings available.
+  # Stay non-interactive: ~/.zshrc may hand a terminal to another program.
+  run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 \
+    zsh -l "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise" "$REPO_ROOT/home/dot_config/mise/config.toml"
+  cmd_doctor "$kept_paths"
 }
 
 command_name="${1:-help}"
@@ -450,6 +924,7 @@ if [[ $# -gt 0 ]]; then
 fi
 case "$command_name" in
   help|-h|--help) usage ;;
+  install) cmd_install ;;
   bootstrap) cmd_bootstrap ;;
   packages) cmd_packages "$@" ;;
   status) setup_chezmoi; run_chezmoi status ;;

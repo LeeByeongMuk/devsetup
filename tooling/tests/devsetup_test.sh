@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+unset CDPATH GREP_OPTIONS
+SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
-TEST_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/devsetup-cli-test.XXXXXX")" && pwd -P)"
-trap 'rm -rf "$TEST_ROOT"' EXIT
+# Bash 3.2 accepts cd "". Stop on mktemp failure before arming cleanup.
+scratch="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/devsetup-cli-test.XXXXXX")" || exit 1
+TEST_ROOT="$(cd -P -- "${scratch:?}" && /bin/pwd -P)" || exit 1
+[[ "$TEST_ROOT" -ef "$scratch" && ! "$TEST_ROOT" -ef . ]] || exit 1
+trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 fail() { echo "test failed: $*" >&2; exit 1; }
 devsetup="$REPO_ROOT/devsetup"
 bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
-unset CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE DEVSETUP_HOME DEVSETUP_BREW_INSTALLER XDG_STATE_HOME
+unset BASH_ENV CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER ZDOTDIR
+for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
+export HOME="$TEST_ROOT/caller-home"
+mkdir "$HOME"
 # The system PATH alone, as on a new Mac. It also selects the bash macOS ships.
 clean_path='/usr/bin:/bin:/usr/sbin:/sbin'
 nowhere="$TEST_ROOT/no-homebrew"
@@ -56,8 +63,14 @@ done
 stub_brew="$TEST_ROOT/stub-brew"
 cat > "$stub_brew" <<'STUB'
 #!/bin/sh
+if [ "$1" = --prefix ]; then echo "${0%/*}/brew-prefix"; exit 0; fi
 printf '%s\n' "$@" > "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "auto-update=${HOMEBREW_NO_AUTO_UPDATE-unset}" >> "$DEVSETUP_TEST_ARGS"
+printf '%s\n' "bin=${PATH%%:*}" >> "$DEVSETUP_TEST_ARGS"
+if [ "$1" = bundle ] && [ "$2" = install ]; then
+  [ -z "${HOMEBREW_BUNDLE_INSTALL_CLEANUP+x}${HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+x}" ] || exit 1
+fi
+if [ "$1" = --version ]; then echo 'Homebrew test'; fi
 STUB
 chmod +x "$stub_brew"
 
@@ -67,7 +80,7 @@ for value in bundle check --no-upgrade "--file=$REPO_ROOT/Brewfile" auto-update=
   has_argument "$value" || fail "packages check did not pass $value"
 done
 env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages install apps
-for value in bundle install --no-upgrade "--file=$REPO_ROOT/Brewfile.apps" auto-update=unset; do
+for value in bundle install --no-upgrade "--file=$REPO_ROOT/Brewfile.apps" auto-update=unset "bin=$TEST_ROOT/brew-prefix/bin"; do
   has_argument "$value" || fail "packages install apps did not pass $value"
 done
 if has_argument check; then fail 'packages install ran a check'; fi
@@ -81,10 +94,64 @@ if env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" "$devsetup" packages check 
 fi
 grep -q 'devsetup bootstrap' "$TEST_ROOT/error" || fail 'a missing Homebrew does not point to bootstrap'
 
+echo 'scenario: installing one package group cannot clean up the rest of the Mac'
+for group in base apps; do
+  env BREW="$stub_brew" HOMEBREW_BUNDLE_INSTALL_CLEANUP=1 HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=1 \
+    "$devsetup" packages install "$group" || fail "inherited cleanup reached Bundle for $group"
+done
+for config in "$HOME/.homebrew" "$TEST_ROOT/brew-prefix/etc/homebrew" "$TEST_ROOT/user config/homebrew"; do
+  mkdir -p "$config"
+  printf 'HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=1\n' > "$config/brew.env"
+  : > "$DEVSETUP_TEST_ARGS"
+  (
+    if [[ "$config" == "$TEST_ROOT/user config/homebrew" ]]; then export XDG_CONFIG_HOME="$TEST_ROOT/user config"; fi
+    if BREW="$stub_brew" "$devsetup" packages install > "$TEST_ROOT/error" 2>&1; then fail "accepted cleanup from $config"; fi
+    grep -Fq "$config/brew.env" "$TEST_ROOT/error" || fail 'missing cleanup setting location'
+    [[ ! -s "$DEVSETUP_TEST_ARGS" ]] || fail 'unsafe install reached Bundle'
+    echo 'HOMEBREW_BUNDLE_INSTALL_CLEANUP=false' > "$config/brew.env"
+    BREW="$stub_brew" "$devsetup" packages install || fail 'rejected disabled cleanup'
+  )
+  rm "$config/brew.env"
+done
+
+prefix_env="$TEST_ROOT/brew-prefix/etc/homebrew/brew.env"
+user_env="$TEST_ROOT/user config/homebrew/brew.env"
+printf 'HOMEBREW_XDG_CONFIG_HOME=%s\n' "$TEST_ROOT/user config" > "$prefix_env"
+echo 'HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=1' > "$user_env"
+if BREW="$stub_brew" "$devsetup" packages install > "$TEST_ROOT/error" 2>&1; then fail 'ignored a redirected brew.env'; fi
+grep -Fq "$user_env" "$TEST_ROOT/error" || fail 'missing redirected cleanup setting location'
+XDG_CONFIG_HOME="$TEST_ROOT/other" BREW="$stub_brew" "$devsetup" packages install || fail 'XDG_CONFIG_HOME lost precedence'
+rm "$prefix_env" "$user_env"
+
+for setting in 'false\r\n' '0\nHOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+=0\n'; do
+  printf 'HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=%b' "$setting" > "$HOME/.homebrew/brew.env"
+  if BREW="$stub_brew" "$devsetup" packages install >/dev/null 2>&1; then fail 'accepted ambiguous cleanup value'; fi
+done
+rm "$HOME/.homebrew/brew.env"
+
+echo 'scenario: unsupported platforms stop before setup even with Homebrew installed'
+platform_bin="$TEST_ROOT/platform-bin"
+platform_home="$TEST_ROOT/platform-home"
+mkdir "$platform_bin" "$platform_home"
+printf '%s\n' '#!/bin/sh' 'echo "$TEST_PLATFORM"' > "$platform_bin/uname"
+chmod +x "$platform_bin/uname"
+: > "$DEVSETUP_TEST_ARGS"
+for platform in 'Darwin x86_64' 'Linux arm64'; do
+  for action in bootstrap install; do
+    if env PATH="$platform_bin:$clean_path" TEST_PLATFORM="$platform" BREW="$stub_brew" \
+        DEVSETUP_HOME="$platform_home" XDG_STATE_HOME="$platform_home/state" \
+        "$devsetup" "$action" > /dev/null 2> "$TEST_ROOT/error"; then
+      fail "$action accepted $platform"
+    fi
+    grep -Fq 'Apple Silicon macOS' "$TEST_ROOT/error" || fail "$action did not identify the supported platform"
+  done
+done
+[[ ! -s "$DEVSETUP_TEST_ARGS" && -z "$(ls -A "$platform_home")" ]] || fail 'unsupported platform reached Homebrew or changed home'
+
 echo 'scenario: bootstrap leaves an installed Homebrew alone and installs a missing one'
-output="$(env PATH="$clean_path" BREW="$stub_brew" "$devsetup" bootstrap)"
-grep -q 'already installed' <<< "$output" || fail 'bootstrap did not notice the installed Homebrew'
 if [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]; then
+  output="$(env PATH="$clean_path" BREW="$stub_brew" "$devsetup" bootstrap)"
+  grep -q 'already installed' <<< "$output" || fail 'bootstrap did not notice the installed Homebrew'
   new_prefix="$TEST_ROOT/new-prefix"
   cat > "$TEST_ROOT/installed-brew" <<'STUB'
 #!/bin/sh
@@ -95,6 +162,10 @@ esac
 STUB
   chmod +x "$TEST_ROOT/installed-brew"
   printf '#!/bin/bash\nmkdir -p "%s/bin"\ncp "%s" "%s/bin/brew"\n' "$new_prefix" "$TEST_ROOT/installed-brew" "$new_prefix" > "$TEST_ROOT/installer"
+  if env PATH="$clean_path" BREW="$new_prefix/missing" HOMEBREW_PREFIX="$new_prefix" DEVSETUP_BREW_INSTALLER="$TEST_ROOT/installer" "$devsetup" bootstrap > /dev/null 2>&1; then
+    fail 'bootstrap accepted a missing BREW override'
+  fi
+  [[ ! -e "$new_prefix" ]] || fail 'bootstrap ran the installer despite an invalid BREW override'
   output="$(env PATH="$clean_path" HOMEBREW_PREFIX="$new_prefix" DEVSETUP_BREW_INSTALLER="$TEST_ROOT/installer" "$devsetup" bootstrap)" \
     || fail 'bootstrap failed with a working installer'
   [[ -x "$new_prefix/bin/brew" ]] || fail 'bootstrap did not run the installer'
@@ -103,6 +174,17 @@ STUB
   if env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_BREW_INSTALLER="$TEST_ROOT/broken-installer" "$devsetup" bootstrap > /dev/null 2>&1; then
     fail 'bootstrap reported success although Homebrew is still missing'
   fi
+  for broken in shellenv --version; do
+    rm "$new_prefix/bin/brew"
+    printf '#!/bin/sh\n[ "$1" != "%s" ]\n' "$broken" > "$TEST_ROOT/installed-brew"
+    if env PATH="$clean_path" HOMEBREW_PREFIX="$new_prefix" DEVSETUP_BREW_INSTALLER="$TEST_ROOT/installer" "$devsetup" bootstrap > "$TEST_ROOT/bootstrap.out" 2>&1; then
+      fail "bootstrap reported success after brew $broken failed"
+    fi
+    if env PATH="$clean_path" HOMEBREW_PREFIX="$new_prefix" "$devsetup" bootstrap > "$TEST_ROOT/bootstrap.out" 2>&1; then
+      fail "bootstrap accepted an installed brew with a broken $broken"
+    fi
+  done
+  if BREW=/usr/bin/true "$devsetup" bootstrap > /dev/null 2>&1; then fail 'bootstrap accepted empty version output'; fi
 else
   echo 'skip: bootstrap installer scenario (Apple Silicon macOS only)'
 fi
@@ -119,11 +201,11 @@ STUB
 chmod +x "$stub_chezmoi"
 mkdir "$TEST_ROOT/stub-home"
 env PATH="$clean_path" DEVSETUP_HOME="$TEST_ROOT/stub-home" XDG_STATE_HOME="$TEST_ROOT/stub-state" CHEZMOI_BIN="$stub_chezmoi" "$devsetup" diff
-config_path="$(awk '$0 == "--config" { getline; print; exit }' "$DEVSETUP_TEST_ARGS")"
-[[ "$config_path" == "$TEST_ROOT/stub-state/devsetup/"*/config.toml ]] || fail 'chezmoi config is outside the chosen state directory'
-chezmoi_state_dir="${config_path%/*}"
+state_path="$(awk '$0 == "--persistent-state" { getline; print; exit }' "$DEVSETUP_TEST_ARGS")"
+[[ "$state_path" == "$TEST_ROOT/stub-state/devsetup/"*/state.boltdb ]] || fail 'chezmoi state is outside the chosen state directory'
+chezmoi_state_dir="${state_path%/*}"
 for value in --source "$REPO_ROOT" --destination "$TEST_ROOT/stub-home" \
-  "$chezmoi_state_dir/state.boltdb" "$chezmoi_state_dir/cache" --less-interactive --no-tty diff; do
+  /dev/null --config-format toml "$chezmoi_state_dir/cache" --less-interactive --no-tty diff; do
   has_argument "$value" || fail "diff did not pass $value to chezmoi"
 done
 if has_argument apply; then fail 'diff ran apply'; fi
@@ -136,6 +218,42 @@ if env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$TEST_ROOT/s
 fi
 grep -q 'packages install' "$TEST_ROOT/error" || fail 'a missing chezmoi does not point to packages install'
 
+echo 'scenario: a startup file that ends the shell is reported for the target home'
+mkdir "$TEST_ROOT/exit-home"
+echo 'exit 71' > "$TEST_ROOT/exit-home/.zshenv"
+for action in status diff apply; do
+  if env PATH="$clean_path" DEVSETUP_HOME="$TEST_ROOT/exit-home" XDG_STATE_HOME="$TEST_ROOT/stub-state" CHEZMOI_BIN="$stub_chezmoi" \
+      "$devsetup" "$action" < /dev/null > /dev/null 2> "$TEST_ROOT/error"; then
+    fail "$action accepted a home whose .zshenv ends the shell"
+  fi
+  grep -Fq 'check its .zshenv' "$TEST_ROOT/error" || fail "$action ended without naming the startup file"
+done
+[[ "$(ls -A "$TEST_ROOT/exit-home")" == .zshenv ]] || fail 'a failed layout check wrote into the home directory'
+
+echo 'scenario: unfinished output and a wrapped cd in a startup file do not hide the mise layout'
+mkdir "$TEST_ROOT/noisy-home"
+printf '%s\n' 'print -n title' 'chpwd() { print -n moved }' 'alias cd=missing-command' > "$TEST_ROOT/noisy-home/.zshenv"
+env PATH="$clean_path" DEVSETUP_HOME="$TEST_ROOT/noisy-home" XDG_STATE_HOME="$TEST_ROOT/stub-state" CHEZMOI_BIN="$stub_chezmoi" \
+  "$devsetup" status < /dev/null > /dev/null 2> "$TEST_ROOT/error" || fail "startup output hid the mise layout: $(cat "$TEST_ROOT/error")"
+
+echo 'scenario: relative invocation and home aliases resolve to the requested directories'
+mkdir -p "$TEST_ROOT/physical/inner" "$TEST_ROOT/logical" "$TEST_ROOT/other/checkout"
+ln -s ../physical/inner "$TEST_ROOT/logical/link"
+ln -s "$REPO_ROOT" "$TEST_ROOT/checkout"
+(
+  cd "$TEST_ROOT"
+  env CDPATH="$TEST_ROOT/other" DEVSETUP_HOME="$TEST_ROOT/logical/link/.." \
+    CHEZMOI_BIN="$stub_chezmoi" XDG_STATE_HOME="$TEST_ROOT/stub-state" checkout/devsetup diff
+)
+has_argument "$TEST_ROOT/physical" || fail 'a symlink followed by .. selected the wrong home'
+has_argument "$REPO_ROOT" || fail 'CDPATH changed the checkout directory'
+mkdir "$TEST_ROOT/physical"$'\n'
+if env DEVSETUP_HOME="$TEST_ROOT/physical"$'\n' CHEZMOI_BIN="$stub_chezmoi" \
+    "$devsetup" status > /dev/null 2> "$TEST_ROOT/error"; then
+  fail 'a trailing newline selected the adjacent home'
+fi
+grep -Fq 'safely resolve' "$TEST_ROOT/error" || fail 'an ambiguous home had no diagnostic'
+
 [[ -n "$real_chezmoi" ]] || real_chezmoi="$(command -v chezmoi || true)"
 if [[ -z "$real_chezmoi" ]]; then
   echo 'skip: apply, backup and restore scenarios (set CHEZMOI_BIN to an existing chezmoi)'
@@ -145,8 +263,19 @@ real_chezmoi="$(command -v "$real_chezmoi")" || fail 'CHEZMOI_BIN is not executa
 run_home() {
   env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$home" XDG_STATE_HOME="${test_state_home:-$home/.local/state}" CHEZMOI_BIN="$real_chezmoi" "$devsetup" "$@"
 }
-managed=(.zprofile .zshrc .tmux.conf .config/ghostty/config.ghostty .config/mise/config.toml .config/git/ignore
-  "Library/Application Support/Code/User/keybindings.json")
+keybindings='Library/Application Support/Code/User/keybindings.json'
+managed=(.zprofile .zshrc .tmux.conf .config/ghostty/config.ghostty .config/mise/config.toml .config/git/ignore "$keybindings")
+
+echo 'scenario: a permissive umask cannot expose writable startup files'
+for mask in 000 077; do
+  home="$TEST_ROOT/mask-$mask"
+  mkdir "$home"
+  (umask "$mask"; run_home apply < /dev/null > /dev/null) || fail "apply failed under umask $mask"
+  if [[ "$mask" == 000 ]]; then file_mode=644; dir_mode=755; else file_mode=600; dir_mode=700; fi
+  [[ "$(mode_of "$home/.zshrc")" == "$file_mode" && "$(mode_of "$home/.config")" == "$dir_mode" ]] \
+    || fail "wrong startup file or directory permissions under umask $mask"
+  [[ -z "$(umask "$mask"; run_home status)" ]] || fail "status disagreed with apply under umask $mask"
+done
 
 echo "scenario: an empty home is filled once and then has nothing left to change ($("$real_chezmoi" --version | cut -d, -f1))"
 home="$TEST_ROOT/empty home"
@@ -159,6 +288,24 @@ for path in "${managed[@]}"; do
   [[ -f "$home/$path" && ! -L "$home/$path" ]] || fail "apply did not create $path as a file"
 done
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail '.zshrc differs from its source'
+cmp -s "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/keybindings.json" "$home/$keybindings" \
+  || fail 'a fresh home did not get the VS Code keybinding seed'
+if command -v jq >/dev/null 2>&1; then
+  # Check only the seed in a new home. Existing shortcuts may be JSONC.
+  # VS Code evaluates competing shortcuts from the bottom of the file.
+  jq -es '
+    length == 1 and (.[0] |
+      type == "array" and
+      all(.[]; (.key | type == "string") and (.command | type == "string")) and
+      ([.[] | select((.key | ascii_downcase) == "shift+enter" and
+                     (.when == null or .when == "terminalFocus"))] | last |
+        .when == "terminalFocus" and
+        .command == "workbench.action.terminal.sendSequence" and
+        .args.text == "\u001b\r"))
+  ' "$home/$keybindings" >/dev/null || fail 'invalid Shift+Enter shortcut for the VS Code terminal'
+else
+  echo 'skip: VS Code shortcut semantics (jq is not installed)'
+fi
 # Only home/ is the source: nothing else from the checkout may land in a home.
 [[ "$(ls -A "$home" | LC_ALL=C sort | tr '\n' ' ')" == '.config .local .tmux.conf .zprofile .zshrc Library ' ]] \
   || fail "apply wrote entries beyond the managed home files: $(ls -A "$home" | tr '\n' ' ')"
@@ -211,9 +358,14 @@ fi
 echo 'scenario: existing files survive a skip, are backed up before an overwrite and come back on restore'
 home="$TEST_ROOT/existing home"
 mkdir -p "$home/.config/git" "$home/Library/Application Support"
+mkdir -p "$home/${keybindings%/*}"
+printf '%s\n' '// My VS Code shortcuts' '[{"key":"ctrl+k","command":"editor.action.commentLine"},]' > "$TEST_ROOT/custom-keybindings"
+cp "$TEST_ROOT/custom-keybindings" "$home/$keybindings"
+chmod 600 "$home/$keybindings"
 chmod 700 "$home/.config" "$home/.config/git" "$home/Library" "$home/Library/Application Support"
 printf '%s\n' 'export EXISTING=kept' > "$home/.zshrc"
 chmod 600 "$home/.zshrc"
+xattr -w devsetup.test old "$home/.zshrc"
 printf '%s\n' '# my own ignore rules' > "$home/.config/git/ignore"
 chmod 600 "$home/.config/git/ignore"
 printf '%s\n' '# linked profile' > "$home/profile-source"
@@ -233,6 +385,8 @@ cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'skip changed the existi
 rm "$home/.tmux.conf"
 printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail "apply with overwrite failed: $(tail -n 2 "$TEST_ROOT/apply.out")"
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail 'overwrite did not install the managed .zshrc'
+cmp -s "$TEST_ROOT/custom-keybindings" "$home/$keybindings" || fail 'apply replaced existing VS Code shortcuts'
+[[ "$(mode_of "$home/$keybindings")" == 600 ]] || fail 'apply changed the VS Code shortcuts mode'
 [[ ! -L "$home/.zprofile" ]] || fail 'overwrite left the linked .zprofile'
 [[ -z "$(run_home status)" ]] || fail 'status is not empty after overwriting'
 [[ "$(mode_of "$home/Library")" == 700 && "$(mode_of "$home/.config")" == 700 && "$(mode_of "$home/.config/git")" == 700 ]] || fail 'apply loosened a private directory'
@@ -241,17 +395,43 @@ backup_name="$(run_home backups)"
 backup_dir="$(find "$home/.local/state/devsetup" -name "$backup_name" -type d)"
 [[ "$(mode_of "$backup_dir")" == 700 ]] || fail 'the backup directory is readable by others'
 
+echo 'scenario: restore preserves files and dangling links edited after apply'
+echo 'edited after apply' > "$home/.zshrc"
+chmod 640 "$home/.zshrc"
+rm "$home/.zprofile"
+ln -s 'missing new profile' "$home/.zprofile"
 run_home restore > "$TEST_ROOT/restore.out" || fail 'restore of the latest backup failed'
+recovery="$(sed -n 's/^Pre-restore files: //p' "$TEST_ROOT/restore.out")"
+[[ -d "$recovery" && "$(mode_of "$recovery")" == 700 ]] || fail 'restore did not report a private recovery directory'
+[[ "$(cat "$recovery/.zshrc")" == 'edited after apply' && "$(mode_of "$recovery/.zshrc")" == 640 ]] || fail 'restore lost the later edit or its permissions'
+[[ -L "$recovery/.zprofile" && "$(readlink "$recovery/.zprofile")" == 'missing new profile' ]] || fail 'restore lost the changed link'
 cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'restore did not bring back the content of .zshrc'
 [[ "$(mode_of "$home/.zshrc")" == 600 ]] || fail 'restore did not bring back the mode of .zshrc'
 [[ -L "$home/.zprofile" && "$(readlink "$home/.zprofile")" == profile-source ]] || fail 'restore did not bring back the linked .zprofile'
 [[ "$(cat "$home/.config/git/ignore")" == '# my own ignore rules' ]] || fail 'restore did not bring back the Git ignore file'
 grep -q '^restored: .zshrc$' "$TEST_ROOT/restore.out" || fail 'restore did not list .zshrc'
 output="$(run_home restore "$backup_name")"
+[[ "$output" != *'Pre-restore files:'* ]] || fail 'repeat restore made a redundant recovery directory'
 grep -q '^left in place (added by apply): .tmux.conf$' <<< "$output" || fail 'restore did not name the files apply added'
 [[ -f "$home/.tmux.conf" ]] || fail 'restore removed a file apply added'
 if run_home restore ../backups > /dev/null 2>&1; then fail 'restore accepted a path'; fi
 if run_home restore 19700101-000000 > /dev/null 2>&1; then fail 'restore accepted an unknown backup'; fi
+
+echo 'scenario: restore preserves metadata-only edits and puts back the saved attributes'
+xattr -w devsetup.test new "$home/.zshrc"
+chmod +a 'everyone allow readattr' "$home/.config/git/ignore"
+touch -ht 200001020304.05 "$home/.zprofile"
+edited_time="$(stat -f '%Fm' "$home/.zprofile")"
+output="$(run_home restore "$backup_name")"
+recovery="$(sed -n 's/^Pre-restore files: //p' <<< "$output")"
+[[ -d "$recovery" ]] || fail 'restore skipped metadata-only edits'
+[[ "$(xattr -p devsetup.test "$recovery/.zshrc")" == new && "$(xattr -p devsetup.test "$home/.zshrc")" == old ]] || fail 'restore lost a file xattr'
+saved_acl="$(ls -den "$recovery/.config/git/ignore")"
+restored_acl="$(ls -den "$home/.config/git/ignore")"
+[[ "$saved_acl" == *'allow readattr'* ]] || fail 'restore discarded the edited ACL'
+[[ "$restored_acl" != *'allow readattr'* ]] || fail 'restore kept the edited ACL'
+[[ "$(stat -f '%Fm' "$recovery/.zprofile")" == "$edited_time" &&
+   "$(stat -f '%Fm' "$home/.zprofile")" == "$(stat -f '%Fm' "$backup_dir/files/.zprofile")" ]] || fail 'restore lost a link modification time'
 
 echo 'scenario: interrupted snapshots are visible and cannot be mistaken for the latest undo'
 pending="$(dirname "$backup_dir")/.pending.crash"
@@ -283,6 +463,8 @@ home="$TEST_ROOT/mixed"
 mkdir "$home"
 echo 'original tmux' > "$home/.tmux.conf"
 echo 'original zshrc' > "$home/.zshrc"
+# Probing the layout must leave both answers for the conflict prompts.
+echo 'read -r unused || true' > "$home/.zshenv"
 printf 'skip\noverwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'mixed skip and overwrite failed'
 [[ "$(cat "$home/.tmux.conf")" == 'original tmux' ]] || fail 'apply changed a skipped file'
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail 'apply missed the accepted change'
@@ -300,6 +482,175 @@ echo 'untouched after partial apply' > "$home/.zshrc"
 run_home restore > /dev/null
 [[ "$(cat "$home/.tmux.conf")" == 'edit after skip' ]] || fail 'partial apply lost the original file'
 [[ "$(cat "$home/.zshrc")" == 'untouched after partial apply' ]] || fail 'restore changed the unanswered file'
+
+echo 'scenario: restore preserves inherited and link ACLs without granting new access'
+(
+  home="$TEST_ROOT/acl home"
+  mkdir "$home"
+  chmod +a 'everyone allow read,readattr,file_inherit,directory_inherit' "$home"
+  echo private > "$home/.tmux.conf"
+  chmod -N "$home/.tmux.conf"
+  chmod 600 "$home/.tmux.conf"
+  echo original > "$home/.zshrc"
+  chmod +a 'group:staff deny execute' "$home/.zshrc"
+  ln -s 'missing profile' "$home/.zprofile"
+  chmod -h +a 'everyone allow readattr' "$home/.zprofile"
+  acl_of() { LC_ALL=C /bin/ls -bden "$1" | tail -n +2; }
+  file_acl="$(acl_of "$home/.zshrc")"
+  link_acl="$(acl_of "$home/.zprofile")"
+  [[ "$file_acl" == *'inherited allow'* && -n "$link_acl" ]] || fail 'ACL fixture is incomplete'
+  printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'could not back up home ACLs'
+  manifest="$(find "$home/.local/state" -name manifest.tsv)"
+  [[ -f "$manifest" && "$(acl_of "${manifest%/*}/files/.zshrc")" == "$file_acl" ]] || fail 'backup dropped inherited permissions'
+  chmod +a 'group:staff allow writeattr' "$home/.zshrc"
+  edited_acl="$(acl_of "$home/.zshrc")"
+  output="$(run_home restore)"
+  recovery="$(sed -n 's/^Pre-restore files: //p' <<< "$output")"
+  [[ "$(acl_of "$recovery/.zshrc")" == "$edited_acl" ]] || fail 'recovery lost the edited ACL'
+  [[ "$(acl_of "$home/.zshrc")" == "$file_acl" ]] || fail 'restore changed the original ACL'
+  [[ "$(acl_of "$home/.zprofile")" == "$link_acl" && "$(readlink "$home/.zprofile")" == 'missing profile' ]] || fail 'restore changed the link or its ACL'
+  [[ -z "$(acl_of "$home/.tmux.conf")" && "$(cat "$home/.tmux.conf")" == private ]] || fail 'restore granted access to a private file'
+  output="$(run_home restore)"
+  [[ "$output" != *'Pre-restore files:'* ]] || fail 'restored ACLs did not match the backup'
+)
+
+echo 'scenario: files protected by a lock or ACL can be skipped without leaving a pending backup'
+(
+  home="$TEST_ROOT/locked"
+  mkdir "$home"
+  echo 'locked' > "$home/.zshrc"
+  echo 'protected' > "$home/.zprofile"
+  trap 'chflags -R nouchg "$home"; chmod -RN "$home"' EXIT
+  chflags uchg "$home/.zshrc"
+  chmod +a 'everyone deny delete' "$home/.zprofile"
+  printf 'skip\nskip\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'could not skip protected files'
+  [[ "$(cat "$home/.zshrc")" == locked && "$(stat -f %Sf "$home/.zshrc")" == *uchg* ]] || fail 'skip changed the locked original'
+  [[ "$(cat "$home/.zprofile")" == protected && "$(ls -den "$home/.zprofile")" == *'deny delete'* ]] || fail 'skip changed the ACL-protected original'
+  output="$(run_home backups 2>&1)"
+  [[ -z "$output" ]] || fail 'skip left a backup for a protected file'
+)
+
+echo 'scenario: edits, interrupts and directory swaps during a copy stop the next write'
+mkdir "$TEST_ROOT/apply-bin"
+cat > "$TEST_ROOT/apply-bin/cp" <<'STUB'
+#!/bin/sh
+set -eu
+/bin/cp "$@"
+case "${3:-$2}" in
+  */.pending.*/files/.zprofile)
+    # Only intervene on the accepted overwrite, after the conflict probe.
+    marker="$DEVSETUP_HOME/first-copy"
+    if [ ! -e "$marker" ]; then touch "$marker"; exit 0; fi
+    case "$DEVSETUP_TEST_RACE" in
+      edit) echo saved > "$DEVSETUP_HOME/.zprofile" ;;
+      interrupt) kill -TERM "$PPID" ;;
+      partial) printf 'orig' > "$3"; exit 1 ;;
+    esac ;;
+  .devsetup-keybindings.*/seed)
+    if [ "$DEVSETUP_TEST_RACE" = seed ]; then
+      parent="$DEVSETUP_HOME/Library/Application Support/Code/User"
+      mv "$parent" "$DEVSETUP_HOME/moved-user"
+      mkdir "$parent"
+    fi ;;
+esac
+STUB
+chmod +x "$TEST_ROOT/apply-bin/cp"
+for race in edit interrupt partial seed; do
+  home="$TEST_ROOT/copy-$race"
+  mkdir "$home"
+  echo original > "$home/.tmux.conf"
+  [[ "$race" == seed ]] || echo original > "$home/.zprofile"
+  code=0
+  printf 'all-overwrite\n' | env PATH="$TEST_ROOT/apply-bin:$clean_path" DEVSETUP_TEST_RACE="$race" DEVSETUP_HOME="$home" \
+    XDG_STATE_HOME="$home/.local/state" CHEZMOI_BIN="$real_chezmoi" "$devsetup" apply > "$TEST_ROOT/apply.out" 2>&1 || code=$?
+  [[ "$code" -ne 0 && ! -e "$home/$keybindings" ]] || fail "apply continued after $race"
+  case "$race" in
+    edit) [[ "$(cat "$home/.zprofile")" == saved ]] || fail 'apply erased an edit during backup' ;;
+    interrupt) [[ "$code" == 143 && "$(cat "$home/.zprofile")" == original ]] || fail 'apply wrote after TERM' ;;
+    partial) [[ "$(cat "$home/.zprofile")" == original ]] || fail 'apply wrote after a short copy' ;;
+    seed) [[ -d "$home/moved-user" && ! -e "$home/moved-user/keybindings.json" ]] || fail 'apply seeded a moved directory' ;;
+  esac
+  [[ -z "$(find "$home/.local/state" -name .zprofile)" ]] || fail "apply kept an unused snapshot after $race"
+  run_home restore > /dev/null
+  [[ "$(cat "$home/.tmux.conf")" == original ]] || fail "apply lost the earlier overwrite after $race"
+done
+
+echo 'scenario: TERM ends a blocked conflict prompt and publishes earlier changes'
+(
+  home="$TEST_ROOT/prompt-interrupt"
+  mkdir "$home"
+  echo original > "$home/.tmux.conf"
+  echo profile > "$home/.zprofile"
+  mkfifo "$TEST_ROOT/answers"
+  exec 7<>"$TEST_ROOT/answers"
+  env PATH="$clean_path" DEVSETUP_HOME="$home" CHEZMOI_BIN="$real_chezmoi" \
+    "$devsetup" apply <&7 7>&- > "$TEST_ROOT/prompt.out" 2>&1 &
+  writer=$!
+  printf 'overwrite\n' >&7
+  for ((attempt=0; attempt<200; attempt++)); do
+    grep -Fq '.zprofile differs' "$TEST_ROOT/prompt.out" && break
+    sleep 0.05
+  done
+  kill -TERM "$writer"
+  # Keep the input open. A trap that resumes read would otherwise see EOF.
+  for ((attempt=0; attempt<100; attempt++)); do
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.05
+  done
+  exec 7>&-
+  code=0
+  wait "$writer" || code=$?
+  [[ "$attempt" -lt 100 && "$code" == 143 ]] || fail 'TERM did not interrupt the pending read'
+  [[ "$(cat "$home/.zprofile")" == profile ]] || fail 'apply wrote after the interrupted prompt'
+  run_home restore > /dev/null
+  [[ "$(cat "$home/.tmux.conf")" == original ]] || fail 'lost the earlier overwrite on TERM'
+)
+
+echo 'scenario: an apply error after writing still preserves the original'
+home="$TEST_ROOT/write-error"
+mkdir "$home"
+echo 'original profile' > "$home/.zprofile"
+cat > "$TEST_ROOT/fail-after-write" <<'STUB'
+#!/bin/sh
+"$DEVSETUP_TEST_CHEZMOI" "$@" || exit
+for arg do
+  [ "$arg" != apply ] || applying=1
+  last=$arg
+done
+if [ "${applying:-}" = 1 ] && [ "${last##*/}" = .zprofile ]; then
+  echo 'simulated error after writing' >&2
+  exit 1
+fi
+STUB
+chmod +x "$TEST_ROOT/fail-after-write"
+if printf 'overwrite\n' | env DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" \
+    CHEZMOI_BIN="$TEST_ROOT/fail-after-write" DEVSETUP_TEST_CHEZMOI="$real_chezmoi" \
+    "$devsetup" apply > "$TEST_ROOT/apply.out" 2>&1; then fail 'apply ignored the failure after a write'; fi
+cmp -s "$REPO_ROOT/home/dot_zprofile" "$home/.zprofile" || fail 'fixture failed to write the profile'
+run_home restore > /dev/null
+[[ "$(cat "$home/.zprofile")" == 'original profile' ]] || fail 'restore lost the original after a write error'
+
+echo 'scenario: a silent error after writing is not a conflict'
+cat > "$TEST_ROOT/silent-error" <<'STUB'
+#!/bin/sh
+for arg do
+  [ "$arg" != apply ] || applying=1
+  last=$arg
+done
+if [ "${applying:-}" = 1 ] && [ "${last##*/}" = .zprofile ]; then
+  echo 'partial write' > "$last"
+  exit 1
+fi
+exec "$DEVSETUP_TEST_CHEZMOI" "$@"
+STUB
+chmod +x "$TEST_ROOT/silent-error"
+echo 'latest profile' > "$home/.zprofile"
+if printf 'skip\n' | env DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" \
+    CHEZMOI_BIN="$TEST_ROOT/silent-error" DEVSETUP_TEST_CHEZMOI="$real_chezmoi" \
+    "$devsetup" apply > "$TEST_ROOT/apply.out" 2>&1; then fail 'apply treated a failed write as a skip'; fi
+grep -Fq 'chezmoi apply failed for .zprofile' "$TEST_ROOT/apply.out" || fail 'missing error for a silent write failure'
+run_home restore > /dev/null
+[[ "$(cat "$home/.zprofile")" == 'latest profile' ]] || fail 'silent failure discarded the original'
 
 echo 'scenario: apply preserves a directory occupying a managed file path'
 home="$TEST_ROOT/leaf-directory"
@@ -332,6 +683,8 @@ if run_home restore > "$TEST_ROOT/restore.out" 2>&1; then fail 'restore accepted
 
 echo 'scenario: two destination homes can safely share XDG_STATE_HOME'
 test_state_home="$TEST_ROOT/shared-state"
+mkdir "$test_state_home"
+chmod +a 'everyone allow read,readattr,search,file_inherit,directory_inherit' "$test_state_home"
 for label in alpha beta; do
   home="$TEST_ROOT/$label"
   mkdir "$home"
@@ -339,12 +692,80 @@ for label in alpha beta; do
   [[ -z "$(run_home backups)" ]] || fail 'backups listed a backup from another destination'
   printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'apply failed with a shared XDG state directory'
 done
+if [[ "$TEST_ROOT/ALPHA" -ef "$TEST_ROOT/alpha" ]]; then
+  home="$TEST_ROOT/ALPHA"
+  [[ -n "$(run_home backups)" ]] || fail 'changing the spelling of the same home hid its backup'
+fi
 for label in alpha beta; do
   home="$TEST_ROOT/$label"
   run_home restore > /dev/null
   [[ "$(cat "$home/.zshrc")" == "$label original" ]] || fail 'restore used a backup from another destination'
 done
+permissions="$(find "$test_state_home" \( -path '*/backups/*' -o -name 'before-restore.*' -o -name .zshrc \) -exec ls -bden {} +)"
+[[ -n "$permissions" && "$permissions" != *'inherited allow'* ]] || fail 'a shared ACL exposed a private snapshot'
+[[ "$(ls -bden "$test_state_home")" == *file_inherit* ]] || fail 'apply changed the shared state ACL'
 unset test_state_home
+
+echo 'scenario: default restore selects the latest completed backup across time zones'
+home="$TEST_ROOT/travel"
+mkdir "$home"
+echo first > "$home/.zprofile"
+printf 'overwrite\n' | TZ=Asia/Seoul run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'first apply failed'
+first="$(run_home backups)"
+echo second > "$home/.zprofile"
+printf 'overwrite\n' | TZ=America/Los_Angeles run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'second apply failed'
+second="$(sed -n 's/^Undo with: .\/devsetup restore //p' "$TEST_ROOT/apply.out")"
+travel_backups="$(find "$home/.local/state" -name backups -type d)"
+mkdir "$travel_backups/unrelated"
+cp -R "$travel_backups/$first" "$travel_backups/$first copy"
+touch "$travel_backups/$first/manifest.tsv"
+[[ -n "$second" && "$(run_home backups)" == "$first"$'\n'"$second" ]] || fail 'backup list is not in creation order'
+run_home restore > /dev/null
+[[ "$(cat "$home/.zprofile")" == second ]] || fail 'restore selected an older backup after a time zone change'
+
+echo 'scenario: a missing manifest cannot silently select an older backup'
+mv "$travel_backups/$second/manifest.tsv" "$travel_backups/$second/saved.tsv"
+output="$(run_home backups 2> "$TEST_ROOT/error")"
+[[ "$output" == "$first" ]] || fail 'backups listed an incomplete or copied backup'
+grep -Fq "$travel_backups/$second" "$TEST_ROOT/error" || fail 'backups did not report the missing manifest'
+if run_home restore > /dev/null 2>&1; then fail 'restore fell back to an older backup'; fi
+[[ "$(cat "$home/.zprofile")" == second ]] || fail 'restore replaced a file despite an incomplete backup'
+run_home restore "$first copy" > /dev/null
+[[ "$(cat "$home/.zprofile")" == first ]] || fail 'explicit restore could not select a renamed backup'
+mv "$travel_backups/$second/saved.tsv" "$travel_backups/$second/manifest.tsv"
+
+echo 'scenario: an editor saves while restore prepares the replacement'
+mkdir "$TEST_ROOT/restore-bin"
+cat > "$TEST_ROOT/restore-bin/cp" <<'STUB'
+#!/bin/sh
+/bin/cp "$@" || exit 1
+case "$3" in
+  */.devsetup-restore.*/entry)
+    if [ -n "${DEVSETUP_TEST_SWAP:-}" ]; then
+      mv "${3%/*}" "${3%/*}.saved" || exit 1
+      ln -s "$DEVSETUP_TEST_SWAP" "${3%/*}" || exit 1
+      exit 1
+    fi
+    echo 'concurrent save' > "$DEVSETUP_HOME/.zprofile" ;;
+esac
+STUB
+chmod +x "$TEST_ROOT/restore-bin/cp"
+for state in existing absent; do
+  if [[ "$state" == existing ]]; then echo 'before restore' > "$home/.zprofile"; else rm "$home/.zprofile"; fi
+  if env PATH="$TEST_ROOT/restore-bin:$clean_path" DEVSETUP_HOME="$home" \
+      "$devsetup" restore > "$TEST_ROOT/restore.out" 2>&1; then fail "restore replaced a concurrent save ($state)"; fi
+  grep -Fq '.zprofile changed during restore' "$TEST_ROOT/restore.out" || fail 'restore did not identify the edited file'
+  [[ "$(cat "$home/.zprofile")" == 'concurrent save' ]] || fail 'restore erased a concurrent save'
+done
+
+echo 'scenario: failed restore cleanup cannot follow a replacement directory link'
+mkdir "$TEST_ROOT/other-dir"
+echo unrelated > "$TEST_ROOT/other-dir/entry"
+if env PATH="$TEST_ROOT/restore-bin:$clean_path" DEVSETUP_HOME="$home" DEVSETUP_TEST_SWAP="$TEST_ROOT/other-dir" \
+    "$devsetup" restore > "$TEST_ROOT/restore.out" 2>&1; then fail 'restore accepted a directory swap'; fi
+[[ -n "$(find "$home" -type l -name '.devsetup-restore.*')" ]] || fail 'the fixture never replaced the directory'
+[[ "$(cat "$TEST_ROOT/other-dir/entry")" == unrelated ]] || fail 'restore cleanup followed a directory link'
+[[ "$(cat "$home/.zprofile")" == 'concurrent save' ]] || fail 'restore replaced the home file after a swap'
 
 echo 'scenario: an explicit legacy backup in the local state directory remains usable'
 home="$TEST_ROOT/legacy"
@@ -352,12 +773,22 @@ legacy_name=20000101-010203
 legacy_dir="$home/.local/state/devsetup/backups/$legacy_name"
 mkdir -p "$legacy_dir/files"
 echo 'legacy zshrc' > "$legacy_dir/files/.zshrc"
+chmod 644 "$legacy_dir/files/.zshrc"
 printf 'file\t644\t.zshrc\n' > "$legacy_dir/manifest.tsv"
 if run_home restore > /dev/null 2>&1; then fail 'restore selected an unscoped legacy backup automatically'; fi
 if run_home restore "$legacy_name" --dry-run > /dev/null 2>&1; then fail 'restore ignored --dry-run'; fi
 [[ ! -e "$home/.zshrc" ]] || fail 'restore with extra arguments wrote a home file'
 run_home restore "$legacy_name" > /dev/null
 [[ "$(cat "$home/.zshrc")" == 'legacy zshrc' ]] || fail 'explicit restore could not read the old backup format'
+printf 'file\t0644\t.zshrc\n' > "$legacy_dir/manifest.tsv"
+[[ "$(run_home restore "$legacy_name")" == 'already restored: .zshrc' ]] || fail 'a leading zero caused a repeat restore'
+mv "$legacy_dir/files" "$legacy_dir/originals"
+ln -s originals "$legacy_dir/files"
+echo 'later edit' > "$home/.zshrc"
+if run_home restore "$legacy_name" > /dev/null 2>&1; then fail 'restore followed a linked backup files directory'; fi
+[[ "$(cat "$home/.zshrc")" == 'later edit' ]] || fail 'invalid backup replaced an edit'
+rm "$legacy_dir/files"
+mv "$legacy_dir/originals" "$legacy_dir/files"
 test_state_home="$home/.local/state"
 home="$TEST_ROOT/other-legacy-home"
 mkdir "$home"
@@ -365,14 +796,176 @@ if run_home restore "$legacy_name" > /dev/null 2>&1; then fail 'restore accepted
 [[ ! -e "$home/.zshrc" ]] || fail 'an unscoped legacy backup modified another home'
 unset test_state_home
 
+echo 'scenario: a damaged manifest is rejected before the first restore or recovery copy'
+home="$TEST_ROOT/legacy"
+echo 'legacy profile' > "$legacy_dir/files/.zprofile"
+chmod 644 "$legacy_dir/files/.zprofile"
+ln -s missing "$legacy_dir/files/.tmux.conf"
+echo 'external profile' > "$TEST_ROOT/external-profile"
+ln -s "$TEST_ROOT/external-profile" "$home/.zprofile"
+for defect in empty truncated extra-tab duplicate invalid-mode changed-mode link-mode new-mode repeated-link; do
+  {
+    [[ "$defect" == empty ]] || printf 'file\t644\t.zprofile\n'
+    case "$defect" in
+      truncated) printf 'file\t644\t.zshrc' ;;
+      extra-tab) printf 'file\t\t644\t.zshrc\n' ;;
+      duplicate) printf 'file\t644\t.zprofile\n' ;;
+      invalid-mode) printf 'file\t888\t.zshrc\n' ;;
+      changed-mode) printf 'file\t600\t.zshrc\n' ;;
+      link-mode) printf 'link\t644\t.tmux.conf\n' ;;
+      new-mode) printf 'new\t644\t.tmux.conf\n' ;;
+      # A second recovery copy could follow the link saved by the first.
+      repeated-link) printf 'file\t600\t.zprofile\n' ;;
+    esac
+  } > "$legacy_dir/manifest.tsv"
+  if run_home restore "$legacy_name" > "$TEST_ROOT/restore.out" 2>&1; then fail "restore accepted $defect"; fi
+  [[ -L "$home/.zprofile" && "$(cat "$home/.zshrc")" == 'later edit' ]] || fail "restore changed the home before rejecting $defect"
+  [[ "$(cat "$TEST_ROOT/external-profile")" == 'external profile' ]] || fail "restore followed a recovery link ($defect)"
+  if grep -q '^Pre-restore files:' "$TEST_ROOT/restore.out"; then fail "recovery started before rejecting $defect"; fi
+done
+
+echo 'scenario: legacy paths can start with a dash or an AppleDouble prefix'
+mkdir -p "$legacy_dir/files/-folder" "$home/-folder"
+echo original > "$legacy_dir/files/-folder/._settings"
+chmod 600 "$legacy_dir/files/-folder/._settings"
+chmod +a 'everyone allow readattr' "$legacy_dir/files/-folder/._settings"
+echo current > "$home/-folder/._settings"
+printf 'file\t600\t-folder/._settings\n' > "$legacy_dir/manifest.tsv"
+output="$(run_home restore "$legacy_name")"
+recovery="$(sed -n 's/^Pre-restore files: //p' <<< "$output")"
+[[ "$(cat "$recovery/-folder/._settings")" == current ]] || fail 'restore missed a dash-prefixed recovery path'
+[[ "$(cat "$home/-folder/._settings")" == original ]] || fail 'restore skipped the AppleDouble name'
+[[ "$(ls -bden "$home/-folder/._settings")" == *'allow readattr'* ]] || fail 'restore lost the AppleDouble name ACL'
+
 echo 'scenario: a file edited after apply is not replaced without an answer'
 home="$TEST_ROOT/empty home"
+cp "$TEST_ROOT/custom-keybindings" "$home/$keybindings"
+[[ -z "$(run_home status)" && -z "$(run_home diff)" ]] || fail 'locally edited VS Code shortcuts were treated as drift'
+# A profile manager may create its target later. Preserve even a dangling link.
+rm "$home/$keybindings"
+ln -s profile-shortcuts.json "$home/$keybindings"
 printf '%s\n' '# edited by hand' >> "$home/.tmux.conf"
 cp "$home/.tmux.conf" "$TEST_ROOT/tmux-edited"
 if run_home apply < /dev/null > /dev/null 2>&1; then fail 'apply replaced an edited file without asking'; fi
 cmp -s "$TEST_ROOT/tmux-edited" "$home/.tmux.conf" || fail 'an unanswered conflict changed the edited file'
 printf 'overwrite\n' | run_home apply > /dev/null 2>&1 || fail 'apply did not accept an overwrite answer'
 [[ -z "$(run_home status)" ]] || fail 'status is not empty after resolving the edit'
+[[ -L "$home/$keybindings" && ! -e "$home/$keybindings" ]] || fail 'apply replaced a linked VS Code profile'
+
+echo 'scenario: shortcuts created by an editor while apply waits belong to the editor'
+home="$TEST_ROOT/shortcuts-race"
+shortcut_parent="$home/${keybindings%/*}"
+mkdir -p "$shortcut_parent"
+echo 'original tmux' > "$home/.tmux.conf"
+answer_after_prompt() {
+  local answer="$1" attempt
+  shift
+  for ((attempt=0; attempt<200; attempt++)); do
+    if [[ -s "$TEST_ROOT/race.out" ]] && grep -Fq 'all-overwrite' "$TEST_ROOT/race.out"; then
+      "$@" || return 1
+      echo "$answer"
+      return 0
+    fi
+    sleep 0.05
+  done
+  fail 'timed out waiting for the conflict prompt'
+}
+chmod 600 "$TEST_ROOT/custom-keybindings"
+answer_after_prompt all-overwrite cp -p "$TEST_ROOT/custom-keybindings" "$home/$keybindings" |
+  run_home apply > "$TEST_ROOT/race.out" 2>&1 || fail 'apply failed after the editor saved its shortcuts'
+cmp -s "$TEST_ROOT/custom-keybindings" "$home/$keybindings" || fail 'apply replaced the concurrent edit'
+[[ "$(mode_of "$home/$keybindings")" == 600 ]] || fail 'apply changed the mode of the concurrent edit'
+race_manifest="$(find "$home/.local/state" -name manifest.tsv)"
+[[ -f "$race_manifest" ]] || fail 'the accepted .tmux.conf overwrite was not backed up'
+if grep -Fq "$keybindings" "$race_manifest"; then fail "apply claimed the editor's shortcuts in its backup"; fi
+
+echo 'scenario: a home has one writer across path aliases and state directories'
+(
+  home="$TEST_ROOT/lock-home"
+  mkdir "$home"
+  ln -s "$home" "$TEST_ROOT/lock-alias"
+  echo original > "$home/.tmux.conf"
+  competing_writers() {
+    local action home="$TEST_ROOT/lock-alias" test_state_home="$TEST_ROOT/other-state"
+    for action in apply restore; do
+      if run_home "$action" </dev/null > "$TEST_ROOT/competing.out" 2>&1; then fail "concurrent $action succeeded"; fi
+      grep -Fq 'cannot lock' "$TEST_ROOT/competing.out" || fail "concurrent $action missed the home lock"
+    done
+  }
+  : > "$TEST_ROOT/race.out"
+  answer_after_prompt skip competing_writers | run_home apply > "$TEST_ROOT/race.out" 2>&1 || fail 'could not serialize home writers'
+  test_state_home="$TEST_ROOT/other-state"
+  printf 'overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'the home stayed locked after apply'
+  trap 'chmod 700 "$home"' EXIT
+  chmod 300 "$home"
+  if [[ ! -r "$home" ]]; then
+    if run_home restore > "$TEST_ROOT/competing.out" 2>&1; then fail 'restore proceeded without the home lock'; fi
+    grep -Fq 'cannot lock' "$TEST_ROOT/competing.out" || fail 'restore missed a home lock permission error'
+  fi
+  chmod 700 "$home"
+  run_home restore > /dev/null
+  [[ "$(cat "$home/.tmux.conf")" == original ]] || fail 'restore failed after the home lock was released'
+)
+
+echo 'scenario: restore recovers the versions that existed when overwrite was accepted'
+(
+  home="$TEST_ROOT/overwrite-race"
+  mkdir "$home"
+  echo 'before the prompt' > "$home/.tmux.conf"
+  save_at_prompt() {
+    echo 'saved while waiting' > "$home/.tmux.conf"
+    echo 'created while waiting' > "$home/.zshrc"
+    chmod 600 "$home/.zshrc"
+  }
+  : > "$TEST_ROOT/race.out"
+  answer_after_prompt all-overwrite save_at_prompt |
+    run_home apply > "$TEST_ROOT/race.out" 2>&1 || fail 'apply failed after concurrent edits'
+  cmp -s "$home/.zshrc" "$REPO_ROOT/home/dot_zshrc" || fail 'the accepted overwrite was not applied'
+  run_home restore > /dev/null
+  [[ "$(cat "$home/.tmux.conf")" == 'saved while waiting' ]] || fail 'restore lost the last save to the conflicting file'
+  [[ "$(cat "$home/.zshrc")" == 'created while waiting' && "$(mode_of "$home/.zshrc")" == 600 ]] || fail 'restore lost a file created during an earlier prompt'
+)
+
+echo 'scenario: shortcuts stay inside the target home when an editor replaces a parent with a link'
+echo 'another tmux edit' > "$home/.tmux.conf"
+rm "$home/$keybindings"
+mkdir "$TEST_ROOT/external-shortcuts"
+swap_shortcut_parent() {
+  mv "$shortcut_parent" "$home/original-user-dir" && ln -s "$TEST_ROOT/external-shortcuts" "$shortcut_parent"
+}
+: > "$TEST_ROOT/race.out"
+if answer_after_prompt all-overwrite swap_shortcut_parent | run_home apply > "$TEST_ROOT/race.out" 2>&1; then
+  fail 'apply accepted a newly symlinked VS Code parent'
+fi
+[[ -L "$shortcut_parent" && -z "$(ls -A "$TEST_ROOT/external-shortcuts")" ]] || fail 'the seed wrote through a new symlink'
+
+echo 'scenario: a VS Code directory that goes missing during apply is an error, not a skip'
+# Remove the directory after chezmoi has applied and before the seed.
+cat > "$TEST_ROOT/vanishing-chezmoi" <<'STUB'
+#!/bin/sh
+"$DEVSETUP_TEST_CHEZMOI" "$@" || exit
+for arg do
+  [ "$arg" != apply ] || applying=1
+  last=$arg
+done
+if [ "${applying:-}" = 1 ] && [ "${last##*/}" = .zshrc ]; then rm -r "$DEVSETUP_TEST_VANISH"; fi
+exit 0
+STUB
+chmod +x "$TEST_ROOT/vanishing-chezmoi"
+for kind in 'created by this apply' 'present before the apply'; do
+  home="$TEST_ROOT/shortcuts-vanish ${kind%% *}"
+  mkdir "$home"
+  [[ "$kind" == created* ]] || mkdir -p "$home/${keybindings%/*}"
+  echo 'original tmux' > "$home/.tmux.conf"
+  if printf 'all-overwrite\n' | env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$home" \
+      XDG_STATE_HOME="$home/.local/state" CHEZMOI_BIN="$TEST_ROOT/vanishing-chezmoi" \
+      DEVSETUP_TEST_CHEZMOI="$real_chezmoi" DEVSETUP_TEST_VANISH="$home/${keybindings%/*}" \
+      "$devsetup" apply > "$TEST_ROOT/apply.out" 2>&1; then
+    fail "apply ignored a missing VS Code directory ($kind)"
+  fi
+  grep -Fq 'went missing during apply' "$TEST_ROOT/apply.out" || fail "apply did not name the missing VS Code directory ($kind)"
+  [[ -n "$(run_home backups)" ]] || fail "the failed seed dropped the backup of the accepted overwrite ($kind)"
+done
 
 if ! command -v zsh >/dev/null 2>&1; then
   echo 'skip: doctor scenario (zsh is not installed)'
@@ -380,17 +973,59 @@ if ! command -v zsh >/dev/null 2>&1; then
   exit 0
 fi
 echo 'scenario: doctor passes on an applied home and names what is missing'
+home="$TEST_ROOT/empty home"
 prefix="$TEST_ROOT/doctor-prefix"
 mkdir -p "$prefix/bin"
 cat > "$prefix/bin/brew" <<STUB
 #!/bin/sh
 case "\$1" in
-  shellenv) echo 'export PATH="$prefix/bin\${PATH+:\$PATH}";' ;;
-  bundle) exit 0 ;;
+  shellenv) echo 'export HOMEBREW_PREFIX="$prefix"; export PATH="$prefix/bin\${PATH+:\$PATH}";' ;;
+  --version) echo 'Homebrew test' ;;
+  --prefix) echo '$prefix' ;;
+  bundle)
+    if [ "\$2" = install ]; then printf '%s\n' "\$@" > "\$DEVSETUP_TEST_ARGS"; fi
+    exit 0 ;;
 esac
 STUB
 printf '#!/bin/sh\nexit 0\n' > "$prefix/bin/tmux"
-printf '#!/bin/sh\nexit 0\n' > "$prefix/bin/mise"
+cat > "$prefix/bin/mise" <<'STUB'
+#!/bin/sh
+tools="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes"
+config="${MISE_GLOBAL_CONFIG_FILE:-${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}/config.toml}"
+case "${0##*/}" in node|pnpm|java|javac) exec "$tools/${0##*/}" "$@" ;; esac
+case "$1" in
+  activate) echo 'path=("${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes" $path)' ;;
+  install)
+    [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ -x "$tools/node" ] || exit 1
+    [ -z "${MISE_NODE_VERSION:-}${MISE_PYTHON_VERSION:-}" ] || exit 1
+    [ -z "${MISE_ENV:-}${MISE_PROFILE:-}${MISE_ENVIRONMENT:-}" ] || exit 1
+    if [ -n "${DEVSETUP_TEST_LOCKS:-}" ]; then
+      /usr/bin/perl -MFcntl=:flock -e '
+        for (@ARGV) {
+          open my $fd, "<", $_ or die $!;
+          flock($fd, LOCK_EX | LOCK_NB) or die "still locked during runtime installation: $_";
+        }
+      ' "$HOME" "$DEVSETUP_TEST_LOCKS/devsetup/homes/"*/home.lock || exit 1
+    fi
+    touch "$HOME/mise-installed" ;;
+  which)
+    [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ "$MISE_OFFLINE" = 1 ] && [ "$MISE_AUTO_INSTALL" = 0 ] || exit 1
+    [ ! -e "$HOME/mise.toml" ] || [ "${MISE_IGNORED_CONFIG_PATHS:-}" = "$HOME/mise.toml" ] || exit 1
+    bin="$tools/$2"
+    [ -x "$bin" ] || exit 1
+    printf '%s\n' "$bin"
+    ;;
+  *) exit 1 ;;
+esac
+STUB
+mkdir "$home/test-runtimes"
+for tool in node pnpm; do
+  printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$home/test-runtimes/$tool"
+done
+for tool in java javac; do
+  printf '#!/bin/sh\n[ "$1" = -version ]\n' > "$home/test-runtimes/$tool"
+done
+chmod +x "$home"/test-runtimes/*
 chmod +x "$prefix/bin/brew" "$prefix/bin/tmux" "$prefix/bin/mise"
 ln -s "$real_chezmoi" "$prefix/bin/chezmoi"
 run_doctor() {
@@ -399,6 +1034,271 @@ run_doctor() {
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor failed on an applied home: $(grep '^error' "$TEST_ROOT/doctor.out" | head -n 3)"
 grep -q '^ok: non-login interactive shell finds tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check tmux in a non-login shell'
 grep -q '^ok: login shell has ~/.local/bin on PATH once$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check ~/.local/bin'
+shell_labels=('login shell' 'non-login interactive shell' 'non-interactive login shell')
+for tool in node pnpm java javac; do
+  for label in "${shell_labels[@]}"; do
+    grep -Fxq "ok: $label runs the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool in $label"
+  done
+done
+
+echo 'scenario: different shell selections are advisory and aliases of one executable are equivalent'
+mkdir -p "$home/other/test-runtimes"
+cp "$home/test-runtimes/node" "$home/other/test-runtimes/"
+for tool in pnpm java javac; do ln -s "../../test-runtimes/$tool" "$home/other/test-runtimes/$tool"; done
+cat > "$home/.zshrc.local" <<'EOF'
+if [[ ! -o login ]]; then
+  export MISE_DATA_DIR="$HOME/other"
+  path=("$MISE_DATA_DIR/test-runtimes" $path)
+fi
+EOF
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected different shell selections'
+grep -Fq 'non-login interactive shell selects a different node' "$TEST_ROOT/doctor.out" || fail 'doctor missed different Node executables'
+[[ "$(grep -c 'selects a different' "$TEST_ROOT/doctor.out")" == 1 ]] || fail 'doctor reported an alias as a different executable'
+rm "$home/.zshrc.local"
+
+echo 'scenario: a custom startup directory is honored only for its own home'
+mkdir "$TEST_ROOT/zsh-config"
+if HOME="$home" ZDOTDIR="$TEST_ROOT/zsh-config" run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then
+  fail 'doctor ignored the active ZDOTDIR'
+fi
+grep -Fq 'ZDOTDIR' "$TEST_ROOT/doctor.out" || fail 'doctor did not explain the startup directory mismatch'
+echo 'exit 71' > "$TEST_ROOT/zsh-config/.zshenv"
+ZDOTDIR="$TEST_ROOT/zsh-config" run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'another home inherited ZDOTDIR'
+
+echo 'scenario: install sets up the base group and checks runtimes from the destination home'
+install_home="$TEST_ROOT/install home"
+mkdir "$install_home"
+cp -R "$home/test-runtimes" "$install_home/"
+in_install_home() {
+  env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$install_home" \
+    XDG_STATE_HOME="$install_home/.local/state" "$devsetup" "$@"
+}
+: > "$DEVSETUP_TEST_ARGS"
+DEVSETUP_TEST_LOCKS="$install_home/.local/state" MISE_DATA_DIR="$TEST_ROOT/caller-only-data" XDG_CONFIG_HOME="$TEST_ROOT/caller-only-config" \
+  in_install_home install < /dev/null > "$TEST_ROOT/install.out"
+has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the base package group'
+[[ -f "$install_home/.zshrc" && -f "$install_home/mise-installed" ]] || fail 'install missed home files or runtimes'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'install did not complete doctor'
+
+echo 'scenario: install and doctor ignore startup output and return home past a cd alias'
+cat > "$install_home/.zshenv" <<'EOF'
+print -r -- "path=$HOME/.local/bin:$HOME/.local/bin"
+print -n title
+builtin cd /
+alias cd=missing-command
+EOF
+in_install_home install </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'startup output or a cd alias broke install'
+in_install_home doctor </dev/null > "$TEST_ROOT/doctor.out" 2>&1 || fail 'startup output or a cd alias broke doctor'
+grep -Fqx 'ok: non-login interactive shell has ~/.local/bin on PATH once' "$TEST_ROOT/doctor.out" ||
+  fail 'doctor misread the interactive PATH'
+rm "$install_home/.zshenv"
+
+echo 'scenario: install uses Homebrew tools ahead of stale caller executables'
+mkdir "$TEST_ROOT/old-bin"
+ln -s /usr/bin/false "$TEST_ROOT/old-bin/mise"
+ln -s /usr/bin/false "$TEST_ROOT/old-bin/chezmoi"
+rm "$install_home/mise-installed"
+env PATH="$TEST_ROOT/old-bin:$clean_path" HOMEBREW_PREFIX="$nowhere" BREW="$prefix/bin/brew" \
+  DEVSETUP_HOME="$install_home" XDG_STATE_HOME="$install_home/.local/state" \
+  "$devsetup" install </dev/null > "$TEST_ROOT/install.out" || fail 'install discarded brew shellenv'
+[[ -f "$install_home/mise-installed" ]] || fail 'install did not use the Homebrew mise'
+
+echo 'scenario: an alternate home with XDG settings gets its first active mise config'
+custom_home="$TEST_ROOT/fresh custom home"
+mkdir "$custom_home"
+cp -R "$home/test-runtimes" "$custom_home/"
+printf '%s\n' 'export XDG_CONFIG_HOME="$HOME/user config"' > "$custom_home/.zshenv"
+env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$custom_home" XDG_STATE_HOME="$custom_home/state" \
+  "$devsetup" install </dev/null > "$TEST_ROOT/install.out" || fail 'install failed in a fresh custom home'
+cmp "$REPO_ROOT/home/dot_config/mise/config.toml" "$custom_home/user config/mise/config.toml" || fail 'missing XDG config seed'
+[[ ! -e "$custom_home/.config/mise/config.toml" ]] || fail 'apply created a competing home project config'
+
+echo 'scenario: install notes a mise path that only login shells export'
+login_home="$TEST_ROOT/login only home"
+mkdir "$login_home"
+cp -R "$home/test-runtimes" "$login_home/"
+printf '%s\n' 'export MISE_CONFIG_DIR="$HOME/login config"' > "$login_home/.zprofile.local"
+in_login_home() {
+  env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$login_home" XDG_STATE_HOME="$login_home/state" "$devsetup" "$@"
+}
+in_login_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed when only login shells export a mise path'
+grep -Fq 'Note: login shells select a different mise configuration' "$TEST_ROOT/install.out" || fail 'install did not report the login-only mise path'
+
+echo 'scenario: starting devsetup from a login shell cannot hide a login-only mise path'
+rm "$login_home/.config/mise/config.toml"
+for action in install doctor; do
+  env HOME="$login_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" XDG_STATE_HOME="$login_home/state" \
+    /bin/zsh -lc 'exec "$1" "$2"' zsh "$devsetup" "$action" </dev/null > "$TEST_ROOT/install.out" 2>&1 ||
+    fail "$action rejected the inherited login path"
+  grep -Fq 'Note: login shells select a different mise configuration' "$TEST_ROOT/install.out" ||
+    fail "$action missed the login-only path inherited from the caller"
+done
+[[ ! -e "$login_home/.config/mise/config.toml" ]] || fail 'checking fresh shell paths changed the active install location'
+
+echo 'scenario: two custom mise paths are compared by the files they select'
+mkdir -p "$login_home/xdg/mise"
+cp "$REPO_ROOT/home/dot_config/mise/config.toml" "$login_home/xdg/mise/config.toml"
+echo 'export XDG_CONFIG_HOME="$HOME/xdg"' > "$login_home/.zshenv"
+in_login_home install </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install rejected distinct custom paths'
+grep -Fq 'Note: login shells select a different mise configuration' "$TEST_ROOT/install.out" ||
+  fail 'install treated two custom mise configs as the same file'
+ln -s 'login config' "$login_home/alias"
+echo 'export MISE_CONFIG_DIR="$HOME/alias"' > "$login_home/.zshenv"
+in_login_home install </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install rejected an alias for the login config'
+if grep -Fq 'Note: login shells select' "$TEST_ROOT/install.out"; then fail 'install reported a symlink to the same config'; fi
+
+mv "$login_home/.zprofile.local" "$login_home/.zshenv"
+in_login_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed after moving the mise path to .zshenv'
+if grep -Fq 'Note: login shells select' "$TEST_ROOT/install.out"; then fail 'install reported a mise path that every shell exports'; fi
+
+echo 'scenario: install and both shell diagnostics honor the current home runtime directories'
+mkdir "$install_home/custom data" "$install_home/custom config"
+mv "$install_home/test-runtimes" "$install_home/custom data/"
+touch "$install_home/mise.toml"
+HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/custom config" \
+  MISE_IGNORED_CONFIG_PATHS="$install_home/mise.toml" MISE_NODE_VERSION=caller-version MISE_PYTHON_VERSION=caller-version \
+  MISE_ENV=caller-profile MISE_PROFILE=caller-profile MISE_ENVIRONMENT=caller-profile \
+  in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install or doctor ignored custom mise directories'
+if grep -Fq 'Note: login shells select' "$TEST_ROOT/install.out"; then fail 'install reported a caller override as login-only'; fi
+rm "$install_home/mise.toml"
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'doctor did not complete with custom directories'
+cmp "$install_home/.config/mise/config.toml" "$install_home/custom config/config.toml" || fail 'missing custom config was not seeded'
+echo '# keep this edit' >> "$install_home/custom config/config.toml"
+if HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/no-config" \
+    in_install_home doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor ignored an empty active config directory'; fi
+grep -Fq 'could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed a missing active config'
+cat > "$install_home/.zshenv" <<'EOF'
+export XDG_DATA_HOME="$HOME/custom data" MISE_CONFIG_DIR="$HOME/custom config"
+EOF
+MISE_DATA_DIR="$TEST_ROOT/caller-only-data" in_install_home install < /dev/null > "$TEST_ROOT/install.out" ||
+  fail 'install or doctor ignored the shell settings in the alternate home'
+grep -Fxq '# keep this edit' "$install_home/custom config/config.toml" || fail 'install replaced custom config'
+cat >> "$install_home/.zshenv" <<'EOF'
+export MISE_GLOBAL_CONFIG_FILE="$HOME/explicit config/global.toml"
+EOF
+in_install_home install < /dev/null > "$TEST_ROOT/install.out" || fail 'install did not seed the explicit global config'
+cmp "$install_home/.config/mise/config.toml" "$install_home/explicit config/global.toml" || fail 'wrong explicit config'
+rm "$install_home/explicit config/global.toml"
+ln -s missing "$install_home/explicit config/global.toml"
+if in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install succeeded with a dangling config link'; fi
+[[ "$(readlink "$install_home/explicit config/global.toml")" == missing && ! -e "$install_home/explicit config/missing" ]] ||
+  fail 'install modified a dangling global config link'
+rm "$install_home/.zshenv"
+mv "$install_home/custom data/test-runtimes" "$install_home/"
+
+echo 'scenario: an interactive startup file cannot take over the runtime installation'
+# Doctor starts its shells with MISE_OFFLINE set; only the runtime step would run this.
+printf '%s\n' '[[ -n "${MISE_OFFLINE-}" ]] || exec /usr/bin/true' > "$install_home/.zshrc.local"
+rm "$install_home/mise-installed"
+in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with an interactive startup file'
+[[ -f "$install_home/mise-installed" ]] || fail 'an interactive startup file replaced the runtime installation'
+rm "$install_home/.zshrc.local"
+
+printf '%s\n' 'preserve this edit' > "$install_home/.zshrc"
+rm "$install_home/mise-installed"
+if in_install_home install < /dev/null > /dev/null 2>&1; then
+  fail 'install continued past an unanswered home conflict'
+fi
+[[ ! -e "$install_home/mise-installed" && "$(cat "$install_home/.zshrc")" == 'preserve this edit' ]] || fail 'install ignored a conflict'
+
+echo 'scenario: quitting after an overwrite keeps its backup and stops the installation'
+echo 'original tmux' > "$install_home/.tmux.conf"
+rm "$install_home/$keybindings"
+if printf 'overwrite\nquit\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1; then
+  fail 'install reported success after quit'
+fi
+[[ ! -e "$install_home/mise-installed" && ! -e "$install_home/$keybindings" ]] || fail 'install continued after quit'
+grep -Fq 'Home apply stopped' "$TEST_ROOT/install.out" || fail 'install did not report the interruption'
+in_install_home restore > /dev/null
+[[ "$(cat "$install_home/.tmux.conf")" == 'original tmux' && "$(cat "$install_home/.zshrc")" == 'preserve this edit' ]] || fail 'quit lost a partial apply or changed the unanswered file'
+
+echo 'scenario: install accepts a skipped file and standalone doctor still reports its drift'
+cp "$REPO_ROOT/home/dot_zshrc" "$install_home/.zshrc"
+printf 'skip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 || fail 'skipping a healthy home file failed the install'
+[[ -f "$install_home/mise-installed" && "$(cat "$install_home/.tmux.conf")" == 'original tmux' ]] || fail 'install did not honor skip'
+grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/install.out" || fail 'install did not name the skipped path'
+if in_install_home doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'standalone doctor accepted the previous skip'; fi
+grep -Fq 'home files differ: .tmux.conf' "$TEST_ROOT/doctor.out" || fail 'doctor did not report the remaining drift'
+
+echo 'scenario: a concurrent save to the skipped file is kept by install and restore'
+printf '%s\n' 'concurrent tmux edit' > "$TEST_ROOT/new-tmux"
+echo 'old zshrc' > "$install_home/.zshrc"
+: > "$TEST_ROOT/race.out"
+{ answer_after_prompt diff cp "$TEST_ROOT/new-tmux" "$install_home/.tmux.conf" && printf 'skip\noverwrite\n'; } |
+  in_install_home install > "$TEST_ROOT/race.out" 2>&1 || fail 'concurrent edit of a skipped file failed install'
+grep -Fq 'diff --git a/.tmux.conf b/.tmux.conf' "$TEST_ROOT/race.out" || fail 'conflict preview omitted the file'
+grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/race.out" || fail 'install lost the skip decision'
+in_install_home restore > /dev/null
+cmp -s "$TEST_ROOT/new-tmux" "$install_home/.tmux.conf" || fail 'restore replaced an edit to the skipped file'
+[[ "$(cat "$install_home/.zshrc")" == 'old zshrc' ]] || fail 'restore missed the accepted write'
+cp "$REPO_ROOT/home/dot_zshrc" "$install_home/.zshrc"
+
+echo 'scenario: a skip does not hide another file edited while the prompt is open'
+: > "$TEST_ROOT/race.out"
+if answer_after_prompt skip cp "$install_home/.tmux.conf" "$install_home/.config/git/ignore" |
+    in_install_home install > "$TEST_ROOT/race.out" 2>&1; then
+  fail 'install ignored a new home file difference'
+fi
+grep -Fq 'home files differ: .config/git/ignore' "$TEST_ROOT/race.out" || fail 'install did not name the new difference'
+
+cp "$REPO_ROOT/home/dot_config/private_git/private_ignore" "$install_home/.config/git/ignore"
+rm "$install_home/.tmux.conf"
+printf 'skip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed on a skipped deletion'
+[[ ! -e "$install_home/.tmux.conf" ]] || fail 'install recreated a file whose deletion was kept'
+grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/install.out" || fail 'install hid a skipped deletion'
+
+echo 'scenario: skipping deleted VS Code directories keeps them absent and finishes the install'
+# Only the two directories may prompt: put the skipped .tmux.conf back first.
+cp "$REPO_ROOT/home/dot_tmux.conf" "$install_home/.tmux.conf"
+rm -r "$install_home/Library/Application Support/Code"
+printf 'skip\nskip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 \
+  || fail "install failed after the VS Code directories were skipped: $(tail -n 2 "$TEST_ROOT/install.out")"
+[[ ! -e "$install_home/Library/Application Support/Code" ]] || fail 'install recreated VS Code directories whose deletion was kept'
+for path in 'Library/Application Support/Code' "${keybindings%/*}" "$keybindings"; do
+  grep -Fqx "kept: $path" "$TEST_ROOT/install.out" || fail "install hid the skipped $path"
+done
+
+# A Java launcher on PATH and an installed pnpm whose executable fails must
+# both be diagnosed. Node still runs from the target home's mise installation.
+mv "$home/test-runtimes/java" "$prefix/bin/java"
+printf '#!/bin/sh\nexit 1\n' > "$home/test-runtimes/pnpm"
+if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed with broken runtimes'; fi
+for tool in pnpm java; do
+  for label in "${shell_labels[@]}"; do
+    grep -Fq "error: $label could not run the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed a broken $tool in $label"
+  done
+done
+mv "$prefix/bin/java" "$home/test-runtimes/java"
+printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$home/test-runtimes/pnpm"
+echo 'scenario: doctor requires the compiler and launcher from one JDK'
+mkdir "$home/other-jdk"
+mv "$home/test-runtimes/javac" "$home/other-jdk/javac"
+for jdk in incomplete mixed; do
+  if [[ "$jdk" == mixed ]]; then ln -s ../other-jdk/javac "$home/test-runtimes/javac"; fi
+  if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail "doctor accepted a $jdk JDK"; fi
+  grep -Fq 'select a full JDK' "$TEST_ROOT/doctor.out" || fail "doctor did not explain the $jdk JDK"
+  grep -Fqx 'ok: login shell runs the mise-managed java' "$TEST_ROOT/doctor.out" || fail 'the working Java launcher was rejected'
+done
+rm "$home/test-runtimes/javac"
+mv "$home/other-jdk/javac" "$home/test-runtimes/javac"
+echo 'scenario: doctor accepts mise shims and detects a shadowed tool in a non-login shell'
+mkdir "$home/test-shims" "$home/test-shadow"
+for tool in node pnpm java javac; do ln -s "$prefix/bin/mise" "$home/test-shims/$tool"; done
+printf '%s\n' 'path=("$HOME/test-shims" $path)' > "$home/.zshrc.local"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected working mise shims'
+printf '#!/bin/sh\nexit 0\n' > "$home/test-shadow/node"
+chmod +x "$home/test-shadow/node"
+printf '%s\n' '[[ -o login ]] || path=("$HOME/test-shadow" $path)' >> "$home/.zshrc.local"
+if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a shadowed node'; fi
+grep -Fq 'error: non-login interactive shell could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed the shadowed node'
+grep -Fqx 'ok: login shell runs the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor rejected the unaffected login shell'
+rm "$home/.zshrc.local"
+echo 'scenario: a login profile can shadow Node before interactive activation'
+printf '%s\n' 'path=("$HOME/test-shadow" $path)' > "$home/.zprofile.local"
+if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor ignored a shadowed login shim'; fi
+grep -Fq 'error: non-interactive login shell could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed the shadowed login shim'
+grep -Fqx 'ok: login shell runs the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'interactive activation did not take precedence'
+rm "$home/.zprofile.local"
 rm "$prefix/bin/tmux"
 if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without tmux'; fi
 grep -q '^error: non-login interactive shell does not find tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing tmux'
