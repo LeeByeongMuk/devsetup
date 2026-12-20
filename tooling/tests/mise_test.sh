@@ -57,8 +57,9 @@ assert.equal(fs.realpathSync(process.execPath), fs.realpathSync(process.env.EXPE
 JS
 EXPECTED_NODE="$(mise which node)"
 export EXPECTED_NODE
-# A local dependency exercises a real frozen install without a registry or scripts.
-pnpm install --offline --lockfile-only --ignore-scripts
+# pnpm 12 resolves its own pin when writing a lockfile with an empty cache.
+# Only this preparation step needs registry metadata. Keep the install offline.
+pnpm install --lockfile-only --ignore-scripts
 pnpm install --offline --frozen-lockfile --ignore-scripts
 pnpm test
 
