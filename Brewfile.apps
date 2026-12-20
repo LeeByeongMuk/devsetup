@@ -1,29 +1,29 @@
-# Daily apps, fonts and editor extensions. Optional: install the whole list
-# with `./devsetup packages install apps`. See README.md for individual installs.
+# Required apps. ./devsetup install includes this file.
+cask "slack"
+cask "google-chrome"
+cask "chatgpt"
+cask "claude"
+cask "iterm2"
+cask "docker-desktop"
 
-# Terminals
-cask "ghostty"
-cask "herdr-app"
-brew "herdr"
-
-# Fonts
-cask "font-jetbrains-mono"
-cask "font-pretendard"
-cask "font-pretendard-jp"
-
-# Coding agents. Claude Code uses its native installer; see README.md.
-cask "codex"
-
-# Editors and Git
-cask "visual-studio-code"
+# Editors and font
 cask "jetbrains-toolbox"
-cask "github"
-
-# Window management
-cask "rectangle"
+cask "webstorm"
+cask "visual-studio-code"
+cask "font-jetbrains-mono"
 
 # Visual Studio Code extensions
 vscode "dbaeumer.vscode-eslint"
 vscode "esbenp.prettier-vscode"
 vscode "ms-ceintl.vscode-language-pack-ko"
 vscode "vscode-icons-team.vscode-icons"
+vscode "bradlc.vscode-tailwindcss"
+vscode "yoavbls.pretty-ts-errors"
+vscode "eamodio.gitlens"
+vscode "gruntfuggly.todo-tree"
+vscode "aaron-bond.better-comments"
+vscode "mikestead.dotenv"
+vscode "kisstkondoros.vscode-gutter-preview"
+vscode "lokalise.i18n-ally"
+vscode "formulahendry.auto-rename-tag"
+vscode "streetsidesoftware.code-spell-checker"

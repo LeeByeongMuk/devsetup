@@ -12,15 +12,19 @@ bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
 required=(
   README.md docs/manual-setup.md docs/TODO.md LICENSE .github/workflows/check.yml
-  Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps devsetup
-  home/.chezmoiignore home/dot_zprofile home/dot_zshrc home/dot_tmux.conf
+  Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps Brewfile.optional devsetup
+  home/.chezmoiignore home/dot_zprofile home/dot_zshrc
   home/dot_config/ghostty/config.ghostty
+  "home/dot_config/ghostty/themes/Herdr Paper"
+  "home/dot_config/ghostty/themes/Herdr Graphite"
+  tooling/scripts/macos.swift
   home/dot_config/mise/config.toml
   home/dot_config/private_git/private_ignore
   tooling/scripts/install-runtimes.zsh tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
   tooling/tests/devsetup_test.sh tooling/tests/shell_test.sh
   tooling/tests/mise_test.sh tooling/tests/sensitive_test.sh
   "home/private_Library/private_Application Support/private_Code/User/keybindings.json"
+  "home/private_Library/private_Application Support/private_Code/User/settings.json"
 )
 missing=0
 for path in "${required[@]}"; do
@@ -43,6 +47,18 @@ if command -v zsh >/dev/null 2>&1; then
     zsh -n "$script" || { bad "zsh syntax failed: ${script#"$REPO_ROOT/"}"; syntax=1; }
   done
 fi
+if [[ "$(uname -s)" == Darwin ]]; then
+  # Keep compiler output out of the user's home, including read-only homes.
+  if (
+    cache="$(mktemp -d "${TMPDIR:-/tmp}/devsetup-swift.XXXXXX")" || exit 1
+    trap 'rm -rf -- "${cache:?}"' EXIT
+    /usr/bin/swiftc -module-cache-path "$cache" -typecheck "$REPO_ROOT/tooling/scripts/macos.swift"
+  ); then
+    ok "macOS preferences script"
+  else
+    bad "macOS preferences type check failed"
+  fi
+fi
 [[ "$syntax" -eq 1 ]] || ok "shell syntax"
 
 # Check the optional apps too, without evaluating Brewfile Ruby or installing apps.
@@ -50,6 +66,7 @@ if LC_ALL=C awk '
   /^(#.*|[[:space:]]*)$/ { next }
   /^(brew|cask) "[[:alnum:]][[:alnum:]@+_.\/-]*"$/ { next }
   /^vscode "[[:alnum:]_-]+\.[[:alnum:]_-]+(@[[:alnum:]._-]+)?"$/ { next }
+  FILENAME ~ /\/Brewfile\.optional$/ && /^mas "[[:alnum:]][[:alnum:] ._-]*", id: [1-9][0-9]*$/ { next }
   {
     name = FILENAME
     sub(/^.*\//, "", name)
@@ -57,10 +74,10 @@ if LC_ALL=C awk '
     failed = 1
   }
   END { if (failed) exit 1 }
-' "$REPO_ROOT/Brewfile" "$REPO_ROOT/Brewfile.apps" >&2; then
+' "$REPO_ROOT/Brewfile" "$REPO_ROOT/Brewfile.apps" "$REPO_ROOT/Brewfile.optional" >&2; then
   ok "Brewfile entries"
 else
-  bad "expected a literal brew or cask name, or a vscode publisher.extension ID"
+  bad "expected a literal brew or cask name, a vscode extension ID, or a mas app with a numeric ID in Brewfile.optional"
 fi
 
 # A chezmoi symlink template can also replace a link owned by dotagents.

@@ -9,7 +9,7 @@ umask go-w
 REPO_ROOT="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
 HOMEBREW_INSTALL_URL='https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh'
 CLEAN_PATH='/usr/bin:/bin:/usr/sbin:/sbin'
-VSCODE_KEYBINDINGS='Library/Application Support/Code/User/keybindings.json'
+VSCODE_DIR='Library/Application Support/Code/User'
 
 fail() { echo "error: $*" >&2; exit 1; }
 
@@ -17,7 +17,17 @@ usage() {
   cat <<'USAGE'
 Usage: ./devsetup COMMAND
 
-  install                   Set up base packages, home files and runtimes, then run doctor
+  install [--cli-only]      Set up tools, apps, home files and runtimes, then run doctor
+
+First run
+  ./devsetup bootstrap           Prepare Homebrew
+  ./devsetup packages install    Install base tools from Brewfile
+  ./devsetup diff                Preview home file changes
+  ./devsetup install             Install required apps, apply settings and install runtimes
+
+  Runtime versions: home/dot_config/mise/config.toml
+  Optional apps: ./devsetup packages install optional (sign in to the App Store first)
+  Separate downloads: Xcode and egasu (see docs/manual-setup.md)
 
 Packages
   bootstrap                 Install Homebrew when it is missing
@@ -32,9 +42,12 @@ Home files
   restore [BACKUP]          Put the files of a backup back (default: the latest)
 
 Checks
-  doctor                    Check packages, shell paths, mise runtimes and home files
+  doctor [--cli-only]       Check packages, shell paths, mise runtimes and home files
+  macos check               Compare appearance, Dock, Finder and keyboard inputs
+  macos apply               Apply those preferences to the current macOS user
 
-GROUP is base (Brewfile, the default) or apps (Brewfile.apps).
+GROUP is base (Brewfile, default), apps (Brewfile.apps) or optional (Brewfile.optional).
+--cli-only skips Brewfile.apps. Home files and runtimes are still managed.
 
 Environment
   DEVSETUP_HOME   Home directory to manage (default: $HOME)
@@ -97,7 +110,8 @@ brewfile_for() {
   case "$1" in
     base) printf '%s\n' "$REPO_ROOT/Brewfile" ;;
     apps) printf '%s\n' "$REPO_ROOT/Brewfile.apps" ;;
-    *) fail "unknown package group: $1 (use base or apps)" ;;
+    optional) printf '%s\n' "$REPO_ROOT/Brewfile.optional" ;;
+    *) fail "unknown package group: $1 (use base, apps or optional)" ;;
   esac
 }
 
@@ -131,11 +145,24 @@ guard_bundle_install() {
   check_bundle_env "$config/brew.env"
 }
 
+# Leave existing app bundles (including Toolbox installations) in place.
+keep_app() {
+  local token="$1" name="$2" app
+  for app in "/Applications/$name.app" "$HOME/Applications/$name.app"; do
+    [[ -f "$app/Contents/Info.plist" ]] || continue
+    if [[ "$token" == visual-studio-code ]]; then
+      export PATH="$app/Contents/Resources/app/bin:$PATH"
+    fi
+    export HOMEBREW_BUNDLE_CASK_SKIP="${HOMEBREW_BUNDLE_CASK_SKIP:-} $token"
+    break
+  done
+}
+
 cmd_packages() {
   local action="${1:-}" group="${2:-base}" file brew prefix
   case "$action" in
     check|install) ;;
-    *) fail "usage: ./devsetup packages check|install [base|apps]" ;;
+    *) fail "usage: ./devsetup packages check|install [base|apps|optional]" ;;
   esac
   file="$(brewfile_for "$group")"
   brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew is not installed; run ./devsetup bootstrap"
@@ -143,6 +170,24 @@ cmd_packages() {
   [[ "$prefix" == /* ]] || fail "expected an absolute Homebrew prefix"
   # Bundle locates editor commands like code on the caller's PATH.
   export PATH="$prefix/bin:$PATH"
+  if [[ "$group" == apps ]]; then
+    keep_app slack Slack
+    keep_app google-chrome "Google Chrome"
+    keep_app chatgpt ChatGPT
+    keep_app claude Claude
+    keep_app iterm2 iTerm
+    keep_app docker-desktop Docker
+    keep_app jetbrains-toolbox "JetBrains Toolbox"
+    keep_app webstorm WebStorm
+    keep_app visual-studio-code "Visual Studio Code"
+  elif [[ "$group" == optional ]]; then
+    keep_app ghostty Ghostty
+    keep_app github "GitHub Desktop"
+    keep_app rectangle Rectangle
+  fi
+  if [[ "$group" == optional && ! -d /Applications/egasu.app && ! -d "$HOME/Applications/egasu.app" ]]; then
+    echo "Manual install: egasu (DMG) — https://github.com/kimchanhyung98/egasu/releases/latest" >&2
+  fi
   if [[ "$action" == check ]]; then
     # A check only reads; keep Homebrew from updating itself first.
     HOMEBREW_NO_AUTO_UPDATE=1 exec "$brew" bundle check --verbose --no-upgrade --file="$file"
@@ -209,8 +254,10 @@ run_chezmoi() {
   done <<< "$dirs"
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
-    # The shortcut seed is previewed normally but published with link(2).
-    [[ "$1" != apply || "$path" != "$VSCODE_KEYBINDINGS" ]] || continue
+    # Preview both VS Code files normally, but publish them with link(2).
+    if [[ "$1" == apply ]]; then
+      case "$path" in "$VSCODE_DIR/keybindings.json"|"$VSCODE_DIR/settings.json") continue ;; esac
+    fi
     target="$destination/$path"
     if [[ -e "$target" && ! -f "$target" && ! -L "$target" ]]; then
       echo "error: move the directory or special file at $target before applying" >&2
@@ -387,33 +434,35 @@ apply_targets() {
 
 # Work inside the verified physical directory. link(2) publishes the complete
 # file only if no editor has already created that name during an apply prompt.
-seed_vscode_keybindings() {
-  local relative_parent="${VSCODE_KEYBINDINGS%/*}" name="${VSCODE_KEYBINDINGS##*/}" parent temp temp_id
-  parent="${destination%/}/$relative_parent"
+seed_vscode_file() {
+  local name="$1" path="$VSCODE_DIR/$1" parent="${destination%/}/$VSCODE_DIR" temp temp_id created
   if [[ ! -e "$parent" && ! -L "$parent" ]]; then
-    if grep -Fxq -- "$relative_parent" <<< "$preserved_paths"; then
-      preserved_paths+="$VSCODE_KEYBINDINGS"$'\n'
+    if grep -Fxq -- "$VSCODE_DIR" <<< "$preserved_paths"; then
+      preserved_paths+="$path"$'\n'
       return 0
     fi
     echo "error: the VS Code settings directory went missing during apply: $parent" >&2
     return 1
   fi
-  seed_created="$(
+  created="$(
     cd -P -- "$parent" || exit 1
-    [[ "$PWD" == "$parent" ]] || fail "unsafe parent for VS Code shortcuts: $parent"
+    [[ "$PWD" == "$parent" ]] || fail "unsafe parent for VS Code settings: $parent"
     [[ ! -e "$name" && ! -L "$name" ]] || exit 0
-    temp="$(mktemp -d .devsetup-keybindings.XXXXXX)" || exit 1
+    temp="$(mktemp -d .devsetup-vscode.XXXXXX)" || exit 1
     temp_id="$(stat -f '%d:%i' "$temp")" || exit 1
     trap 'discard_from_dir "$temp/seed" "$temp_id" && rmdir "$temp"' EXIT
-    cp "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/keybindings.json" "$temp/seed" || exit 1
-    check_parents "$destination" "$VSCODE_KEYBINDINGS"
+    cp "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/$name" "$temp/seed" || exit 1
+    check_parents "$destination" "$path"
     [[ . -ef "$parent" && "$(stat -f '%d:%i' "$temp")" == "$temp_id" ]] || fail "VS Code settings directory changed during apply: $parent"
     if /bin/link "$temp/seed" "$name" 2>/dev/null; then
       echo yes
     elif [[ ! -e "$name" && ! -L "$name" ]]; then
-      fail "could not create VS Code shortcuts at $parent/$name"
+      fail "could not create VS Code file at $parent/$name"
     fi
-  )"
+  )" || return 1
+  if [[ "$created" == yes ]]; then
+    new_entries+="new"$'\t-'$'\t'"$path"$'\n'
+  fi
 }
 
 # Lock the home itself across XDG_STATE_HOME changes. Keep home.lock for
@@ -458,9 +507,6 @@ finish_backup() {
     rm -r "$staging"
     return 0
   fi
-  if [[ "$seed_created" == yes ]]; then
-    new_entries+="new"$'\t-'$'\t'"$VSCODE_KEYBINDINGS"$'\n'
-  fi
   printf '%s%s' "$modified_entries" "$new_entries" > "$staging/manifest.tsv"
   base="$(date +%Y%m%d-%H%M%S)"
   name="$base"
@@ -476,7 +522,7 @@ finish_backup() {
 cmd_apply() {
   setup_chezmoi
   lock_home
-  local status_output staging='' staging_id='' result=0 interrupted=0 seed_created=''
+  local status_output staging='' staging_id='' result=0 interrupted=0 name
   local preserved_paths='' modified_entries='' new_entries=''
   status_output="$(run_chezmoi status)"
   if [[ -z "$status_output" ]]; then
@@ -490,9 +536,10 @@ cmd_apply() {
   trap 'interrupted=143; exec </dev/null' TERM
   trap 'interrupted=129; exec </dev/null' HUP
   run_chezmoi apply || result=$?
-  if [[ "$result" -eq 0 && "$interrupted" -eq 0 ]]; then
-    seed_vscode_keybindings || result=$?
-  fi
+  for name in keybindings.json settings.json; do
+    [[ "$result" -eq 0 && "$interrupted" -eq 0 ]] || break
+    seed_vscode_file "$name" || result=$?
+  done
   finish_backup
   trap - INT TERM HUP
   [[ "$interrupted" -eq 0 ]] || return "$interrupted"
@@ -772,17 +819,22 @@ cmd_doctor() {
   setup_paths
   if [[ "$command_name" == doctor ]]; then note_login_mise_path; fi
   local kept_paths="${1:-}" line
-  local failures=0 brew mode label tool output errors local_bin_count i bin
+  local failures=0 mode label tool output errors local_bin_count i bin
   local -a runtimes=(node pnpm java javac) login_bins=()
   ok() { echo "ok: $*"; }
   bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
-  if brew="$(find_tool brew "${BREW:-}")"; then
-    if HOMEBREW_NO_AUTO_UPDATE=1 "$brew" bundle check --no-upgrade --file="$REPO_ROOT/Brewfile" >/dev/null 2>&1; then
-      ok "base packages are installed"
-    else
-      bad "base packages are missing; run ./devsetup packages check"
-    fi
+  if find_tool brew "${BREW:-}" >/dev/null; then
+    local group
+    for group in base apps; do
+      if [[ "$group" == apps && "$cli_only" == 1 ]]; then continue; fi
+      if [[ "$group" == base ]]; then label="base packages"; else label="required apps and extensions"; fi
+      if ( cmd_packages check "$group" ) >/dev/null 2>&1; then
+        ok "$label are installed"
+      else
+        bad "$label are missing; run ./devsetup packages check $group"
+      fi
+    done
   else
     bad "Homebrew is not installed; run ./devsetup bootstrap"
   fi
@@ -800,7 +852,7 @@ cmd_doctor() {
       builtin cd -q -- "$HOME" || exit 1
       exec >&3 3>&-
       print -r -- "path=${(j.:.)path}"
-      for tool in brew tmux mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done
+      for tool in brew mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done
       if (( $+commands[mise] )); then
         java_dir=
         for tool in node pnpm java javac; do
@@ -829,7 +881,7 @@ cmd_doctor() {
       bad "$label did not start"
       continue
     fi
-    for tool in brew tmux mise chezmoi; do
+    for tool in brew mise chezmoi; do
       if grep -q "^$tool=/" <<< "$output"; then
         ok "$label finds $tool"
       else
@@ -900,8 +952,12 @@ cmd_install() {
   setup_paths
   cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
   ( cmd_packages install )
+  # Configure LFS filters without touching this checkout's hooks or Git identity.
+  run_in_target_home -i PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" git lfs install --skip-repo
   cmd_apply kept_paths
   release_home_lock
+  # Seed new profiles before VS Code starts to install extensions.
+  if [[ "$cli_only" == 0 ]]; then ( cmd_packages install apps ); fi
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
   note_login_mise_path
   # Read the target's login settings and select its home config even when a
@@ -912,11 +968,16 @@ cmd_install() {
   cmd_doctor "$kept_paths"
 }
 
+cli_only=0
 command_name="${1:-help}"
 [[ $# -eq 0 ]] || shift
 if [[ $# -gt 0 ]]; then
   case "$command_name" in
-    packages) [[ $# -le 2 ]] || fail "usage: ./devsetup packages check|install [base|apps]" ;;
+    install|doctor)
+      [[ $# -eq 1 && "$1" == --cli-only ]] || fail "usage: ./devsetup $command_name [--cli-only]"
+      cli_only=1 ;;
+    macos) [[ $# -eq 1 ]] || fail "usage: ./devsetup macos check|apply" ;;
+    packages) [[ $# -le 2 ]] || fail "usage: ./devsetup packages check|install [base|apps|optional]" ;;
     restore) [[ $# -eq 1 && -n "$1" ]] || fail "usage: ./devsetup restore [BACKUP]" ;;
     apply) fail "apply takes no arguments; preview changes with ./devsetup diff" ;;
     *) fail "unexpected arguments for $command_name; run ./devsetup help" ;;
@@ -933,5 +994,9 @@ case "$command_name" in
   backups) cmd_backups ;;
   restore) cmd_restore "$@" ;;
   doctor) cmd_doctor ;;
+  macos)
+    [[ "${1:-}" == check || "${1:-}" == apply ]] || fail "usage: ./devsetup macos check|apply"
+    [[ "${DEVSETUP_HOME:-$HOME}" -ef "$HOME" ]] || fail "macos only supports the current user's home"
+    exec /usr/bin/swift "$REPO_ROOT/tooling/scripts/macos.swift" "$1" ;;
   *) usage >&2; fail "unknown command: $command_name" ;;
 esac

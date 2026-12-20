@@ -13,4 +13,5 @@
 - [ ] Command Line Tools와 Homebrew가 없는 Apple Silicon Mac에서 [빠른 시작](../README.md#빠른-시작)을 따라 최초 설치한다. 새 터미널에서 `./devsetup doctor`를 실행하고 `./devsetup diff`에 직접 보존한 변경만 표시되는지 확인한다. macOS CI는 두 도구가 설치된 환경에서 시작한다.
 - [ ] 웹 프로젝트에서 루트·하위 디렉터리·IDE 태스크·GitHub Desktop 커밋 훅이 프로젝트가 지정한 Node 버전을 쓰는지 확인하고, 잠금 파일에 맞춰 의존성을 설치한 뒤 테스트를 실행한다.
 - [ ] Android 프로젝트에서 IDE와 CLI의 JDK 버전을 맞춘 뒤 프로젝트의 Gradle Wrapper로 디버그 빌드를 완료한다. [프로젝트별 도구](manual-setup.md#프로젝트별-도구)
-- [ ] VS Code와 Antigravity의 통합 터미널에서 `Shift+Enter`를 확인하고, 공통으로 배포할 단축키를 정한다. [앱 설정 복원](manual-setup.md#앱-설정-복원)
+- [ ] VS Code의 통합 터미널에서 `Shift+Enter`를 확인한다. VS Code 탐색기에서 `Ctrl+N`과 `Ctrl+Shift+N`을 확인하고 실제 사용하는 프로필의 확장을 [필수 앱 목록](../Brewfile.apps)과 비교한다. [VS Code 설정](manual-setup.md#vs-code)
+- [ ] Ghostty에서 사용하는 터미널 앱별로 `Shift+Enter` 줄바꿈과 `Cmd+V` 이미지 첨부를 확인한다. [Ghostty 설정](manual-setup.md#ghostty)

@@ -1,0 +1,11 @@
+# ./devsetup packages install optional
+cask "ghostty"
+brew "herdr"
+cask "github"
+cask "rectangle"
+
+# Mac App Store public product numbers only. Sign in on the Mac first.
+mas "Amphetamine", id: 937984704
+mas "KakaoTalk", id: 869223134
+
+# Separate downloads: Xcode (App Store), egasu (DMG). See docs/manual-setup.md.
