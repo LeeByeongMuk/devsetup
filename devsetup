@@ -117,7 +117,7 @@ brewfile_for() {
 
 # Mirror bin/brew's read -r whitespace rules without evaluating brew.env.
 check_bundle_env() {
-  local file="$1" line value LC_ALL=C
+  local file="$1" line value kind skip entry name id LC_ALL=C
   [[ -r "$file" ]] || return 0
   [[ -f "$file" ]] || fail "expected a regular Homebrew config file: $file"
   while read -r line; do
@@ -125,6 +125,27 @@ check_bundle_env() {
       HOMEBREW_XDG_CONFIG_HOME=*) config="${line#*=}" ;;
       HOMEBREW_XDG_CONFIG_HOME+=*) config+="${line#*=}" ;;
     esac
+    # brew.env is applied after our exports. An assignment can remove the
+    # casks we kept or hide a missing requirement from Bundle's check.
+    if [[ "$line" =~ ^HOMEBREW_BUNDLE_(BREW|CASK|MAS)_SKIP(\+)?= ]]; then
+      kind="$(tr '[:upper:]' '[:lower:]' <<< "${BASH_REMATCH[1]}")"
+      # += concatenates strings, including across configuration files.
+      skip="skip_$kind"
+      value="${line#*=}"
+      if [[ "${BASH_REMATCH[2]-}" == + ]]; then value="${!skip}$value"; fi
+      printf -v "$skip" '%s' "$value"
+      value=" ${value//[[:space:]]/ } "
+      while IFS='"' read -r entry name id || [[ -n "$entry" ]]; do
+        [[ "$entry" == "$kind " ]] || continue
+        if [[ "$kind" == cask && " $kept_apps" == *" $name "* ]]; then
+          [[ "$value" == *" $name "* ]] ||
+            fail "cannot preserve existing apps; check HOMEBREW_BUNDLE_CASK_SKIP in $file"
+        elif [[ "$action" == check && ( "$value" == *" $name "* || ( "$kind" == mas && "$value" == *" ${id##* } "* ) ) ]]; then
+          fail "Bundle skip settings hide packages from this check; review $file"
+        fi
+      done < "$brewfile"
+    fi
+    [[ "$action" == install ]] || continue
     [[ "$line" =~ ^HOMEBREW_BUNDLE_(FORCE_)?INSTALL_CLEANUP\+?= ]] || continue
     value="$(tr '[:upper:]' '[:lower:]' <<< "${line#*=}")"
     [[ "$line" != *+=* && "$value" =~ ^(0|false|no|off|nil)?$ ]] ||
@@ -134,8 +155,9 @@ check_bundle_env() {
 
 # Each Brewfile describes only part of this Mac. Never let Bundle remove
 # packages absent from this one group. brew.env is loaded after our exports.
-guard_bundle_install() {
+guard_bundle_env() {
   local prefix="$1" config="${HOMEBREW_XDG_CONFIG_HOME:-}"
+  local skip_brew='' skip_cask="$kept_apps" skip_mas=''
   unset HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP HOMEBREW_BUNDLE_INSTALL_CLEANUP
   # The first two files can redirect the user file unless XDG_CONFIG_HOME wins.
   check_bundle_env /etc/homebrew/brew.env
@@ -147,27 +169,35 @@ guard_bundle_install() {
 
 # Leave existing app bundles (including Toolbox installations) in place.
 keep_app() {
-  local token="$1" name="$2" app
+  local token="$1" name="$2" app bin broken=0
   for app in "/Applications/$name.app" "$HOME/Applications/$name.app"; do
     [[ -f "$app/Contents/Info.plist" ]] || continue
     if [[ "$token" == visual-studio-code ]]; then
-      export PATH="$app/Contents/Resources/app/bin:$PATH"
+      # Bundle can fall back to a different editor if VS Code is incomplete.
+      bin="$app/Contents/Resources/app/bin"
+      if [[ ! -f "$bin/code" || ! -x "$bin/code" ]]; then broken=1; continue; fi
+      export PATH="$bin:$PATH"
     fi
-    export HOMEBREW_BUNDLE_CASK_SKIP="${HOMEBREW_BUNDLE_CASK_SKIP:-} $token"
-    break
+    kept_apps+="$token "
+    return 0
   done
+  [[ "$broken" == 0 ]] || fail "VS Code is missing its code launcher; repair the app before managing extensions"
 }
 
 cmd_packages() {
-  local action="${1:-}" group="${2:-base}" file brew prefix
+  local action="${1:-}" group="${2:-base}" brewfile brew prefix kept_apps=''
   case "$action" in
     check|install) ;;
     *) fail "usage: ./devsetup packages check|install [base|apps|optional]" ;;
   esac
-  file="$(brewfile_for "$group")"
+  brewfile="$(brewfile_for "$group")"
   brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew is not installed; run ./devsetup bootstrap"
   prefix="$("$brew" --prefix)" || fail "could not determine the Homebrew prefix"
   [[ "$prefix" == /* ]] || fail "expected an absolute Homebrew prefix"
+  # An installation opt-out does not mean a requirement is satisfied.
+  if [[ "$action" == check ]]; then
+    unset HOMEBREW_BUNDLE_BREW_SKIP HOMEBREW_BUNDLE_CASK_SKIP HOMEBREW_BUNDLE_MAS_SKIP
+  fi
   # Bundle locates editor commands like code on the caller's PATH.
   export PATH="$prefix/bin:$PATH"
   if [[ "$group" == apps ]]; then
@@ -188,12 +218,15 @@ cmd_packages() {
   if [[ "$group" == optional && ! -d /Applications/egasu.app && ! -d "$HOME/Applications/egasu.app" ]]; then
     echo "Manual install: egasu (DMG) — https://github.com/kimchanhyung98/egasu/releases/latest" >&2
   fi
+  guard_bundle_env "$prefix"
+  if [[ -n "$kept_apps" ]]; then
+    export HOMEBREW_BUNDLE_CASK_SKIP="${HOMEBREW_BUNDLE_CASK_SKIP:-} $kept_apps"
+  fi
   if [[ "$action" == check ]]; then
     # A check only reads; keep Homebrew from updating itself first.
-    HOMEBREW_NO_AUTO_UPDATE=1 exec "$brew" bundle check --verbose --no-upgrade --file="$file"
+    HOMEBREW_NO_AUTO_UPDATE=1 exec "$brew" bundle check --verbose --no-upgrade --file="$brewfile"
   fi
-  guard_bundle_install "$prefix"
-  exec "$brew" bundle install --no-upgrade --file="$file"
+  exec "$brew" bundle install --no-upgrade --file="$brewfile"
 }
 
 # Scope both chezmoi's history and undo snapshots to one physical home.
@@ -819,8 +852,8 @@ cmd_doctor() {
   setup_paths
   if [[ "$command_name" == doctor ]]; then note_login_mise_path; fi
   local kept_paths="${1:-}" line
-  local failures=0 mode label tool output errors local_bin_count i bin
-  local -a runtimes=(node pnpm java javac) login_bins=()
+  local failures=0 mode label tool output errors local_bin_count i bin kind found missing
+  local -a runtimes=(node pnpm java javac) login_bins=() cli=(brew)
   ok() { echo "ok: $*"; }
   bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
@@ -839,6 +872,19 @@ cmd_doctor() {
     bad "Homebrew is not installed; run ./devsetup bootstrap"
   fi
 
+  # Brewfile uses literal names (validated by make check). Only map exceptions
+  # where the package name is different from the command it provides.
+  while IFS='"' read -r kind tool _ || [[ -n "$kind" ]]; do
+    case "$kind" in 'brew '|'cask ') ;; *) continue ;; esac
+    case "$tool" in
+      ripgrep) tool=rg ;;
+      eas-cli) tool=eas ;;
+      kimi-code) tool=kimi ;;
+      claude-code) tool=claude ;;
+    esac
+    cli+=("$tool")
+  done < "$REPO_ROOT/Brewfile"
+
   errors="$(mktemp "${TMPDIR:-/tmp}/devsetup-doctor.XXXXXX")"
   for mode in -lic -ic -lc; do
     case "$mode" in
@@ -848,11 +894,21 @@ cmd_doctor() {
     esac
     # Keep startup output out of the report, even if it ends mid-line.
     # Only connect stdout to the capture pipe after startup has finished.
-    if ! output="$(run_in_target_home -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 zsh "$mode" '
+    if ! output="$(run_in_target_home -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 \
+        DEVSETUP_TOOLS="${cli[*]}" zsh "$mode" '
       builtin cd -q -- "$HOME" || exit 1
       exec >&3 3>&-
-      print -r -- "path=${(j.:.)path}"
-      for tool in brew mise chezmoi; do print -r -- "$tool=${commands[$tool]-}"; done
+      # Resolve commands without starting clients or printing user paths.
+      typeset -a found=()
+      for tool in ${(s: :)DEVSETUP_TOOLS}; do
+        if [[ "${commands[$tool]-}" == /* && -x "${commands[$tool]}" ]]; then found+=("$tool"); fi
+      done
+      print -r -- "tools=${(j: :)found}"
+      local_bin=0
+      for dir in "${path[@]}"; do
+        [[ "$dir" != "$HOME/.local/bin" ]] || (( ++local_bin ))
+      done
+      print -r -- "local_bin=$local_bin"
       if (( $+commands[mise] )); then
         java_dir=
         for tool in node pnpm java javac; do
@@ -881,14 +937,16 @@ cmd_doctor() {
       bad "$label did not start"
       continue
     fi
-    for tool in brew mise chezmoi; do
-      if grep -q "^$tool=/" <<< "$output"; then
-        ok "$label finds $tool"
-      else
+    found="$(sed -n 's/^tools=//p' <<< "$output")"
+    missing=0
+    for tool in "${cli[@]}"; do
+      if [[ " $found " != *" $tool "* ]]; then
         bad "$label does not find $tool"
+        missing=1
       fi
     done
-    if grep -q '^mise=/' <<< "$output"; then
+    [[ "$missing" == 1 ]] || ok "$label finds Homebrew and all required CLI tools"
+    if [[ " $found " == *" mise "* ]]; then
       for i in "${!runtimes[@]}"; do
         tool="${runtimes[$i]}"
         bin="$(sed -n "s/^runnable=$tool=//p" <<< "$output")"
@@ -906,14 +964,11 @@ cmd_doctor() {
         fi
       done
     fi
-    # Only the interactive .zshrc adds ~/.local/bin.
-    if [[ "$mode" != -lc ]]; then
-      local_bin_count="$(grep '^path=' <<< "$output" | tr ':' '\n' | sed 's/^path=//' | grep -c -x -F "$destination/.local/bin" || true)"
-      if [[ "$local_bin_count" == 1 ]]; then
-        ok "$label has ~/.local/bin on PATH once"
-      else
-        bad "$label has ~/.local/bin on PATH $local_bin_count times"
-      fi
+    local_bin_count="$(sed -n 's/^local_bin=//p' <<< "$output")"
+    if [[ "$local_bin_count" == 1 ]]; then
+      ok "$label has ~/.local/bin on PATH once"
+    else
+      bad "$label has ~/.local/bin on PATH ${local_bin_count:-0} times"
     fi
     if [[ -s "$errors" ]]; then
       bad "$label writes errors while starting"
