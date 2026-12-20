@@ -150,7 +150,7 @@ search_except() {
 
 # Check even ignored files. Keep the sample exceptions as narrow as .gitignore.
 sensitive_names() {
-  local file name attribute i
+  local file name dir attribute i
   local -a attributes
   {
     find "$root" -name .git -prune -o \( -type f -o -type l \) -print0 || exit 2
@@ -160,6 +160,9 @@ sensitive_names() {
     # Git can ignore mixed-case credentials on a case-insensitive volume.
     shopt -s nocasematch
     name="${file##*/}"
+    dir="${file%/*}"
+    dir="${dir#"$root/"}"
+    dir="${dir#'[staged] ./'}"
     if [[ "$file" == "$root/home/"* || "$file" == '[staged] ./home/'* ]]; then
       # Strip chezmoi file attributes in source order, retaining dot_ and
       # .tmpl for the exact sample exceptions and credential checks below.
@@ -179,6 +182,11 @@ sensitive_names() {
     case "$name" in *.tmpl) name="${name%.*}" ;; esac
     case "$name" in
       .env|.env.*|dot_env|dot_env.*|auth.json|credentials.json|cookies.json|*.pem|*.key|*.p12) ;;
+      .claude.json|dot_claude.json) ;;
+      hosts.yml)
+        [[ "/$dir" == */.config/gh || "$dir" =~ ^home/(exact_)?(private_)?dot_config/(exact_)?(private_)?gh$ ]] || continue ;;
+      config.json) [[ "/$dir" == */.docker || "$dir" =~ ^home/(exact_)?(private_)?dot_docker$ ]] || continue ;;
+      argv.json) [[ "/$dir" == */.vscode || "$dir" =~ ^home/(exact_)?(private_)?dot_vscode$ ]] || continue ;;
       credentials) [[ "${file%/*}" == */.aws || "${file%/*}" == *dot_aws ]] || continue ;;
       *) continue ;;
     esac

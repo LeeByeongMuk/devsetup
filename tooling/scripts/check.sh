@@ -63,34 +63,41 @@ fi
 
 # Check the optional apps too, without evaluating Brewfile Ruby or installing apps.
 if LC_ALL=C awk '
-  /^(#.*|[[:space:]]*)$/ { next }
-  /^(brew|cask) "[[:alnum:]][[:alnum:]@+_.\/-]*"$/ { next }
-  /^vscode "[[:alnum:]_-]+\.[[:alnum:]_-]+(@[[:alnum:]._-]+)?"$/ { next }
-  FILENAME ~ /\/Brewfile\.optional$/ && /^mas "[[:alnum:]][[:alnum:] ._-]*", id: [1-9][0-9]*$/ { next }
-  {
+  function reject(reason, name) {
     name = FILENAME
     sub(/^.*\//, "", name)
-    printf "error: invalid package entry at %s line %d\n", name, FNR
+    printf "error: %s package entry at %s line %d\n", reason, name, FNR
     failed = 1
   }
+  function record(key) { if (seen[key]++) reject("duplicate") }
+  /^(#.*|[[:space:]]*)$/ { next }
+  /^(brew|cask) "[[:alnum:]][[:alnum:]@+_.\/-]*"$/ { record($0); next }
+  /^vscode "[[:alnum:]_-]+\.[[:alnum:]_-]+(@[[:alnum:]._-]+)?"$/ {
+    key = tolower($0)
+    sub(/@[^"]+/, "", key)
+    record(key)
+    next
+  }
+  FILENAME ~ /\/Brewfile\.optional$/ && /^mas "[[:alnum:]][[:alnum:] ._-]*", id: [1-9][0-9]*$/ { record("mas " $NF); next }
+  { reject("invalid") }
   END { if (failed) exit 1 }
 ' "$REPO_ROOT/Brewfile" "$REPO_ROOT/Brewfile.apps" "$REPO_ROOT/Brewfile.optional" >&2; then
   ok "Brewfile entries"
 else
-  bad "expected a literal brew or cask name, a vscode extension ID, or a mas app with a numeric ID in Brewfile.optional"
+  bad "check Brewfile entries for duplicates and literal package names, extension IDs or optional App Store IDs"
 fi
 
 # A chezmoi symlink template can also replace a link owned by dotagents.
 agent_paths="$(find "$REPO_ROOT/home" -maxdepth 1 -print0 |
   while IFS= read -r -d '' path; do
     case "${path%.tmpl}" in
-      (*dot_agents|*dot_claude|*dot_codex|*dot_gemini) printf '%s\n' "$path" ;;
+      (*dot_agents|*dot_claude|*dot_codex|*dot_gemini|*dot_kimi|*dot_kimi-code) printf '%s\n' "$path" ;;
     esac
   done)"
 if [[ -n "$agent_paths" ]]; then
-  bad "home/ manages a path that dotagents owns"
+  bad "home/ contains agent settings or account state"
 else
-  ok "home/ leaves agent paths to dotagents"
+  ok "home/ leaves agent settings and account state alone"
 fi
 
 if "$REPO_ROOT/tooling/scripts/scan-sensitive.sh" "$REPO_ROOT" >/dev/null; then
