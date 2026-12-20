@@ -17,7 +17,7 @@ TEST_ROOT="$(cd -P -- "${scratch:?}" && /bin/pwd -P)" || exit 1
 trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 
 # CI has already installed the real tools in a disposable home. Start an IDE-style
-# login shell without inheriting the runner's PATH, Git credentials or SDKs.
+# login shell with an isolated PATH, no inherited Git credentials and no inherited SDKs.
 if [[ $# -gt 0 ]]; then
   [[ $# -eq 2 && "$1" == --installed && "$2" == /* && -f "$2/.zprofile" ]] ||
     fail 'usage: mise_test.sh --installed /path/to/fresh/home'
