@@ -8,7 +8,7 @@
 - [x] 현재 저장소의 브랜치·태그와 닫힌 PR을 포함해 Git 이력을 Gitleaks로 검사하고 작성자·커미터 이메일을 확인했습니다. PR·이슈·댓글과 조회 가능한 Actions 로그, 로그에 남은 임시 병합 커밋도 확인했습니다.
 - [x] [빠른 시작](../README.md#빠른-시작)의 주소로 인증된 복제를 확인했습니다. 현재 `main`의 활성 규칙은 PR과 상태 검사를 요구하고 강제 푸시와 삭제를 차단합니다.
 - [ ] [GitHub 이메일 설정](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address)에서 웹 작업에도 비공개용 주소를 쓰도록 설정하고 새 병합 커밋에서 확인하세요.
-- [ ] 과거 이메일을 보호하려면 기존 저장소는 비공개로 보관하세요. 최종 승인한 소스만 검증해 새 저장소의 첫 커밋으로 만들고 복제 주소와 브랜치 규칙을 다시 확인하세요.
+- [ ] 과거 이메일을 보호하려면 기존 저장소는 비공개로 보관하세요. 최종 승인한 소스만 검증해 새 저장소의 첫 커밋으로 만들고 복제 주소와 브랜치 규칙을 다시 확인하세요. 위 경고와 완료 표시는 기존 저장소의 기록이므로 새 저장소에 넣기 전에 지우거나 다시 확인하세요.
 - [ ] 공개 직전 최종 이력과 새 PR·로그를 다시 검사하세요. 로컬 `make check`는 과거 기록과 GitHub 로그를 검사하지 않습니다.
 - [ ] 공개 후 로그아웃 상태에서 복제하고 [secret scanning](https://docs.github.com/en/code-security/secret-scanning/introduction/about-secret-scanning)과 [push protection](https://docs.github.com/en/code-security/secret-scanning/introduction/about-push-protection)의 활성 상태를 확인하세요.
 
