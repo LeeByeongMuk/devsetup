@@ -1011,8 +1011,6 @@ cmd_install() {
   run_in_target_home -i PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" git lfs install --skip-repo
   cmd_apply kept_paths
   release_home_lock
-  # Seed new profiles before VS Code starts to install extensions.
-  if [[ "$cli_only" == 0 ]]; then ( cmd_packages install apps ); fi
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
   note_login_mise_path
   # Read the target's login settings and select its home config even when a
@@ -1020,6 +1018,9 @@ cmd_install() {
   # Stay non-interactive: ~/.zshrc may hand a terminal to another program.
   run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 \
     zsh -l "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise" "$REPO_ROOT/home/dot_config/mise/config.toml"
+  # Apps come last so that a failed download cannot hold back the runtimes.
+  # Apply has already seeded new profiles before VS Code installs extensions.
+  if [[ "$cli_only" == 0 ]]; then ( cmd_packages install apps ); fi
   cmd_doctor "$kept_paths"
 }
 

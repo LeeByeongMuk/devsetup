@@ -1043,7 +1043,10 @@ case "\$1" in
   --version) echo 'Homebrew test' ;;
   --prefix) echo '$prefix' ;;
   bundle)
-    if [ "\$2" = install ]; then printf '%s\n' "\$@" >> "\$DEVSETUP_TEST_ARGS"; fi
+    if [ "\$2" = install ]; then
+      printf '%s\n' "\$@" >> "\$DEVSETUP_TEST_ARGS"
+      [ "\${4##*/}" != "\${DEVSETUP_TEST_FAILING_BREWFILE:-}" ] || exit 1
+    fi
     exit 0 ;;
 esac
 STUB
@@ -1174,6 +1177,13 @@ if has_argument "--file=$REPO_ROOT/Brewfile.apps" || grep -q 'required apps and 
   fail '--cli-only included the apps group'
 fi
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'CLI-only install did not complete doctor'
+
+echo 'scenario: a failed app installation does not hold back the runtimes'
+rm "$install_home/mise-installed"
+if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile.apps in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1; then
+  fail 'install reported success after the app installation failed'
+fi
+[[ -f "$install_home/mise-installed" ]] || fail 'a failed app installation held back the runtimes'
 
 echo 'scenario: install and doctor ignore startup output and return home past a cd alias'
 cat > "$install_home/.zshenv" <<'EOF'
