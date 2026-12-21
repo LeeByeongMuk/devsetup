@@ -47,6 +47,17 @@ fi
 grep -Fq './devsetup diff' "$TEST_ROOT/error" || fail 'apply did not explain how to preview'
 [[ -z "$(ls -A "$argument_home")" && ! -e "$TEST_ROOT/argument-state" ]] || fail 'invalid apply arguments caused writes'
 
+echo 'scenario: defaults accepts each preference that macos apply writes'
+# Write to a scratch file: the real domains belong to the person running this.
+preferences="$TEST_ROOT/macos-preferences.plist"
+written=0
+while IFS='"' read -r _ _ _ key _ type _ value _ expected _; do
+  /usr/bin/defaults write "$preferences" "$key" "$type" "$value" > /dev/null 2>&1 || fail "defaults rejected $type $value for $key"
+  [[ "$(/usr/bin/defaults read "$preferences" "$key")" == "$expected" ]] || fail "$key does not read back as $expected"
+  written=$((written + 1))
+done < <(grep -E '^ +\("[^"]+", "[^"]+", "-[a-z]+", "[^"]+", "[^"]+"\),$' "$REPO_ROOT/tooling/scripts/macos.swift")
+[[ "$written" -eq 4 ]] || fail 'expected four preferences in macos.swift'
+
 echo 'scenario: a first-Mac snapshot reports the originals for manual recovery'
 for snapshot_state in "$argument_home/.local/state" "$TEST_ROOT/custom-state"; do
   snapshot_name="before-apply.20000101-010203.${snapshot_state##*/}"

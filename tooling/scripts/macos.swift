@@ -22,16 +22,17 @@ func defaults(_ args: [String]) throws -> String? {
     return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+// defaults prints a Boolean as 1 or 0 but only accepts words such as true to write one.
 let settings = [
-    ("NSGlobalDomain", "AppleInterfaceStyle", "-string", "Dark"),
-    ("com.apple.dock", "autohide", "-bool", "1"),
-    ("com.apple.dock", "tilesize", "-int", "50"),
-    ("com.apple.finder", "FXPreferredViewStyle", "-string", "Nlsv"),
+    ("NSGlobalDomain", "AppleInterfaceStyle", "-string", "Dark", "Dark"),
+    ("com.apple.dock", "autohide", "-bool", "true", "1"),
+    ("com.apple.dock", "tilesize", "-int", "50", "50"),
+    ("com.apple.finder", "FXPreferredViewStyle", "-string", "Nlsv", "Nlsv"),
 ]
-for (domain, key, type, target) in settings {
+for (domain, key, type, value, target) in settings {
     let read = ["read", domain, key]
     if apply, try defaults(read) != target {
-        _ = try defaults(["write", domain, key, type, target])
+        _ = try defaults(["write", domain, key, type, value])
     }
     let actual = try defaults(read)
     if actual != target { differences += 1 }
