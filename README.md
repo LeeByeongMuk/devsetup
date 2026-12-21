@@ -35,6 +35,8 @@ Claude Code는 명령줄 도구로, Docker는 데스크톱 앱으로 설치합�
 
 기존 앱은 `/Applications`와 `~/Applications`에서 찾습니다. Toolbox로 설치한 WebStorm도 유지합니다. **로그인 정보, 채팅 기록, Chrome 프로필은 옮기지 않습니다.**
 
+Homebrew 밖에서 설치한 명령줄 도구도 그대로 둡니다. `~/.local/bin`, `~/.bun/bin`, `~/.kimi-code/bin`과 Homebrew의 `bin`에서 찾고, 터미널에서 설치할 때는 도구마다 Homebrew 패키지도 설치할지 묻습니다. Enter를 누르면 기존 도구를 유지합니다. devsetup이 직접 실행하는 chezmoi, Git, Git LFS, mise는 항상 Homebrew로 설치합니다. [Homebrew 패키지로 바꾸기](docs/manual-setup.md#설치-문제-해결)
+
 ## 빠른 시작
 
 [Homebrew 지원 환경](https://docs.brew.sh/Installation#macos-requirements)에 맞춰 Apple Silicon Mac과 macOS 15 이상을 준비하세요. 비공개 저장소는 GitHub HTTPS 인증이 필요합니다. Mac에서 Command Line Tools 설치를 요청하면 설치 후 복제를 다시 시도하세요.
@@ -75,9 +77,10 @@ cd devsetup
 [devsetup](devsetup)의 `cmd_install()`이 아래 순서로 실행됩니다.
 
 1. Homebrew와 기본 도구를 설치하고 [Git LFS 필터](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-install.adoc)를 초기화합니다. 저장소 훅과 Git 신원 설정은 유지합니다.
-2. 홈 설정을 적용한 뒤 필수 앱, 글꼴, 확장을 설치합니다.
+2. 홈 설정을 적용합니다.
 3. [설치 스크립트](tooling/scripts/install-runtimes.zsh)가 `mise install`로 [기본 버전](home/dot_config/mise/config.toml)의 Node.js, pnpm, JDK를 설치합니다.
-4. `doctor`가 각 셸에서 `node`, `pnpm`, `java`, `javac`의 경로와 실행 여부를 확인합니다.
+4. 필수 앱, 글꼴, 확장을 설치합니다. 여기서 실패해도 앞 단계의 도구와 런타임은 남습니다. 원인을 해결한 뒤 다시 실행하세요.
+5. `doctor`가 각 셸에서 필수 명령과 `node`, `pnpm`, `java`, `javac`의 경로와 실행 여부를 확인합니다.
 
 Homebrew가 의존성으로 Node.js를 설치할 수도 있습니다. 실제 선택된 버전은 `mise current`와 `node --version`으로 확인하세요. [프로젝트별 버전 선택](docs/manual-setup.md#프로젝트별-도구)
 
