@@ -173,6 +173,66 @@ for setting in 'false\r\n' '0\nHOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+=0\n'; do
 done
 rm "$HOME/.homebrew/brew.env"
 
+echo 'scenario: tools found outside Homebrew are kept unless a person at a terminal asks for another copy'
+tool_home="$TEST_ROOT/tools-home"
+mkdir -p "$tool_home/.local/bin" "$tool_home/.bun/bin" "$TEST_ROOT/brew-prefix/bin" "$TEST_ROOT/brew-prefix/Cellar/uv"
+for path in .local/bin/claude .local/bin/uv .local/bin/mise .bun/bin/bun; do ln -s /usr/bin/true "$tool_home/$path"; done
+ln -s /usr/bin/true "$TEST_ROOT/brew-prefix/bin/eas"
+run_tools() { env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_HOME="$tool_home" "$devsetup" packages "$@"; }
+for action in check install; do
+  run_tools "$action" < /dev/null 2> "$TEST_ROOT/error" || fail "packages $action failed with existing tools"
+  # Homebrew already has uv, and devsetup itself runs the mise Homebrew installs.
+  has_argument 'brew-skip= bun eas-cli ' && has_argument 'skip= claude-code ' || fail "packages $action did not keep the existing tools"
+  grep -Fqx 'Existing claude kept: ~/.local/bin/claude' "$TEST_ROOT/error" || fail "packages $action did not name a kept tool"
+done
+echo 'HOMEBREW_BUNDLE_BREW_SKIP=jq' > "$HOME/.homebrew/brew.env"
+if run_tools install < /dev/null > "$TEST_ROOT/error" 2>&1; then fail 'brew.env dropped existing tools'; fi
+grep -Fq "cannot preserve existing tools; check HOMEBREW_BUNDLE_BREW_SKIP in $HOME/.homebrew/brew.env" "$TEST_ROOT/error" ||
+  fail 'missing tool skip setting location'
+echo 'HOMEBREW_BUNDLE_BREW_SKIP+= jq' > "$HOME/.homebrew/brew.env"
+run_tools install < /dev/null 2> /dev/null || fail 'an appended skip prevented the installation'
+rm "$HOME/.homebrew/brew.env"
+if command -v zsh > /dev/null 2>&1 && zsh -fc 'zmodload zsh/zpty' 2> /dev/null; then
+  # A pseudo-terminal stands in for the person: yes to bun, Return for eas, no to claude.
+  cat > "$TEST_ROOT/terminal.zsh" <<'ZSH'
+zmodload zsh/zpty || exit 1
+devsetup=$1
+shift
+zpty -b session '"$devsetup" packages install'
+# Poll for up to ten seconds. Without text to wait for, read until the command ends.
+read_until() {
+  local chunk seen=
+  repeat 200; do
+    if zpty -r session chunk; then
+      seen+=$chunk
+      print -rn -- "$chunk"
+      [[ -z $1 || $seen != *"$1" ]] || return 0
+    elif ! zpty -t session; then
+      [[ -z $1 ]]
+      return
+    else
+      sleep 0.05
+    fi
+  done
+  return 1
+}
+for answer in "$@"; do
+  read_until '[y/N] ' || exit 1
+  zpty -w -n session "$answer"$'\n'
+done
+read_until ''
+ZSH
+  env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_HOME="$tool_home" zsh -f "$TEST_ROOT/terminal.zsh" "$devsetup" y '' n \
+    > "$TEST_ROOT/terminal.out" 2>&1 || fail 'packages install did not ask about each existing tool'
+  grep -Fq 'bun is already installed at ~/.bun/bin/bun. Install the Homebrew package too? [y/N]' "$TEST_ROOT/terminal.out" ||
+    fail 'the prompt did not name the existing tool'
+  has_argument 'brew-skip= eas-cli ' && has_argument 'skip= claude-code ' || fail 'packages install ignored the answers'
+else
+  echo 'skip: terminal prompt scenario (zsh with zpty is not available)'
+fi
+rm "$TEST_ROOT/brew-prefix/bin/eas"
+rmdir "$TEST_ROOT/brew-prefix/bin" "$TEST_ROOT/brew-prefix/Cellar/uv" "$TEST_ROOT/brew-prefix/Cellar"
+
 echo 'scenario: unsupported platforms stop before setup even with Homebrew installed'
 platform_bin="$TEST_ROOT/platform-bin"
 platform_home="$TEST_ROOT/platform-home"
@@ -1047,6 +1107,8 @@ case "\$1" in
       printf '%s\n' "\$@" >> "\$DEVSETUP_TEST_ARGS"
       [ "\${4##*/}" != "\${DEVSETUP_TEST_FAILING_BREWFILE:-}" ] || exit 1
     fi
+    [ -z "\${DEVSETUP_TEST_REQUIRED_SKIP:-}" ] ||
+      case " \${HOMEBREW_BUNDLE_CASK_SKIP:-} " in *" \$DEVSETUP_TEST_REQUIRED_SKIP "*) ;; *) exit 1 ;; esac
     exit 0 ;;
 esac
 STUB
@@ -1101,6 +1163,10 @@ for tool in jq rg git-lfs gh bun eas pipx uv kimi claude codex; do
   printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' 'exit 1' > "$prefix/bin/$tool"
   chmod +x "$prefix/bin/$tool"
 done
+# These stand for Homebrew's own installs, not for copies found outside it.
+mkdir -p "$prefix/Cellar" "$prefix/Caskroom"
+(cd "$prefix/Cellar" && mkdir jq ripgrep gh bun eas-cli pipx uv kimi-code)
+(cd "$prefix/Caskroom" && mkdir claude-code codex)
 run_doctor() {
   env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" "$devsetup" doctor
 }
@@ -1116,6 +1182,17 @@ for tool in node pnpm java javac; do
     grep -Fxq "ok: $label runs the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool in $label"
   done
 done
+
+echo 'scenario: doctor accepts a tool kept outside Homebrew that every shell finds'
+mkdir -p "$home/.local/bin"
+mv "$prefix/bin/claude" "$home/.local/bin/claude"
+rmdir "$prefix/Caskroom/claude-code"
+env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" \
+  DEVSETUP_TEST_REQUIRED_SKIP=claude-code "$devsetup" doctor --cli-only > "$TEST_ROOT/doctor.out" 2>&1 ||
+  fail "doctor rejected a kept tool: $(grep '^error' "$TEST_ROOT/doctor.out" | head -n 3)"
+[[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor ran a kept CLI'
+mv "$home/.local/bin/claude" "$prefix/bin/claude"
+mkdir "$prefix/Caskroom/claude-code"
 
 echo 'scenario: Bundle receipts cannot hide unlinked CLI commands or a missing local path'
 mkdir "$home/partial-bin"

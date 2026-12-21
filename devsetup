@@ -48,6 +48,8 @@ Checks
 
 GROUP is base (Brewfile, default), apps (Brewfile.apps) or optional (Brewfile.optional).
 --cli-only skips Brewfile.apps. Home files and runtimes are still managed.
+Existing apps stay in place. For a tool found outside Homebrew, install asks on
+a terminal before adding the Homebrew package and otherwise keeps it.
 
 Environment
   DEVSETUP_HOME   Home directory to manage (default: $HOME)
@@ -117,7 +119,8 @@ brewfile_for() {
 
 # Mirror bin/brew's read -r whitespace rules without evaluating brew.env.
 check_bundle_env() {
-  local file="$1" line value kind skip entry name id LC_ALL=C
+  local file="$1" line value kind skip kept what=apps entry name id LC_ALL=C
+  [[ "$group" != base ]] || what=tools
   [[ -r "$file" ]] || return 0
   [[ -f "$file" ]] || fail "expected a regular Homebrew config file: $file"
   while read -r line; do
@@ -126,20 +129,21 @@ check_bundle_env() {
       HOMEBREW_XDG_CONFIG_HOME+=*) config+="${line#*=}" ;;
     esac
     # brew.env is applied after our exports. An assignment can remove the
-    # casks we kept or hide a missing requirement from Bundle's check.
+    # packages we kept or hide a missing requirement from Bundle's check.
     if [[ "$line" =~ ^HOMEBREW_BUNDLE_(BREW|CASK|MAS)_SKIP(\+)?= ]]; then
       kind="$(tr '[:upper:]' '[:lower:]' <<< "${BASH_REMATCH[1]}")"
       # += concatenates strings, including across configuration files.
       skip="skip_$kind"
+      kept="kept_$kind"
       value="${line#*=}"
       if [[ "${BASH_REMATCH[2]-}" == + ]]; then value="${!skip}$value"; fi
       printf -v "$skip" '%s' "$value"
       value=" ${value//[[:space:]]/ } "
       while IFS='"' read -r entry name id || [[ -n "$entry" ]]; do
         [[ "$entry" == "$kind " ]] || continue
-        if [[ "$kind" == cask && " $kept_apps" == *" $name "* ]]; then
+        if [[ " ${!kept-}" == *" $name "* ]]; then
           [[ "$value" == *" $name "* ]] ||
-            fail "cannot preserve existing apps; check HOMEBREW_BUNDLE_CASK_SKIP in $file"
+            fail "cannot preserve existing $what; check ${line%%[+=]*} in $file"
         elif [[ "$action" == check && ( "$value" == *" $name "* || ( "$kind" == mas && "$value" == *" ${id##* } "* ) ) ]]; then
           fail "Bundle skip settings hide packages from this check; review $file"
         fi
@@ -157,7 +161,7 @@ check_bundle_env() {
 # packages absent from this one group. brew.env is loaded after our exports.
 guard_bundle_env() {
   local prefix="$1" config="${HOMEBREW_XDG_CONFIG_HOME:-}"
-  local skip_brew='' skip_cask="$kept_apps" skip_mas=''
+  local skip_brew="$kept_brew" skip_cask="$kept_cask" skip_mas=''
   unset HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP HOMEBREW_BUNDLE_INSTALL_CLEANUP
   # The first two files can redirect the user file unless XDG_CONFIG_HOME wins.
   check_bundle_env /etc/homebrew/brew.env
@@ -178,14 +182,60 @@ keep_app() {
       if [[ ! -f "$bin/code" || ! -x "$bin/code" ]]; then broken=1; continue; fi
       export PATH="$bin:$PATH"
     fi
-    kept_apps+="$token "
+    kept_cask+="$token "
     return 0
   done
   [[ "$broken" == 0 ]] || fail "VS Code is missing its code launcher; repair the app before managing extensions"
 }
 
+# Print "kind package command" for each base tool. Brewfile uses literal names
+# (validated by make check). Only map exceptions where the package name is
+# different from the command it provides.
+base_tools() {
+  local kind name tool _
+  while IFS='"' read -r kind name _ || [[ -n "$kind" ]]; do
+    case "$kind" in 'brew '|'cask ') ;; *) continue ;; esac
+    case "$name" in
+      ripgrep) tool=rg ;;
+      eas-cli) tool=eas ;;
+      kimi-code) tool=kimi ;;
+      claude-code) tool=claude ;;
+      *) tool="$name" ;;
+    esac
+    printf '%s%s %s\n' "$kind" "$name" "$tool"
+  done < "$REPO_ROOT/Brewfile"
+}
+
+# Leave a tool in place when Homebrew has not installed it but the managed
+# shells already find it. Another copy would be shadowed on PATH or would
+# collide with it in the Homebrew prefix.
+keep_tools() {
+  local home="${DEVSETUP_HOME:-$HOME}" kind name tool store path shown answer
+  while read -r kind name tool <&3; do
+    # devsetup runs these itself and relies on the versions Homebrew ships.
+    case "$tool" in chezmoi|git|git-lfs|mise) continue ;; esac
+    if [[ "$kind" == brew ]]; then store=Cellar; else store=Caskroom; fi
+    [[ ! -d "$prefix/$store/$name" ]] || continue
+    for path in "$home/.local/bin/$tool" "$home/.bun/bin/$tool" "$home/.kimi-code/bin/$tool" "$prefix/bin/$tool"; do
+      [[ -f "$path" && -x "$path" ]] || continue
+      shown="$path"
+      if [[ "$path" == "$home"/* ]]; then shown="~${path#"$home"}"; fi
+      # Only a person at a terminal can choose. Piped input belongs to apply.
+      if [[ "$action" == install && -t 0 && -t 2 ]]; then
+        printf '%s is already installed at %s. Install the Homebrew package too? [y/N] ' "$tool" "$shown" >&2
+        IFS= read -r answer || answer=''
+        case "$answer" in [yY]|[yY][eE][sS]) break ;; esac
+      else
+        echo "Existing $tool kept: $shown" >&2
+      fi
+      if [[ "$kind" == brew ]]; then kept_brew+="$name "; else kept_cask+="$name "; fi
+      break
+    done
+  done 3< <(base_tools)
+}
+
 cmd_packages() {
-  local action="${1:-}" group="${2:-base}" brewfile brew prefix kept_apps=''
+  local action="${1:-}" group="${2:-base}" brewfile brew prefix kept_brew='' kept_cask=''
   case "$action" in
     check|install) ;;
     *) fail "usage: ./devsetup packages check|install [base|apps|optional]" ;;
@@ -200,7 +250,9 @@ cmd_packages() {
   fi
   # Bundle locates editor commands like code on the caller's PATH.
   export PATH="$prefix/bin:$PATH"
-  if [[ "$group" == apps ]]; then
+  if [[ "$group" == base ]]; then
+    keep_tools
+  elif [[ "$group" == apps ]]; then
     keep_app slack Slack
     keep_app google-chrome "Google Chrome"
     keep_app chatgpt ChatGPT
@@ -219,8 +271,11 @@ cmd_packages() {
     echo "Manual install: egasu (DMG) — https://github.com/kimchanhyung98/egasu/releases/latest" >&2
   fi
   guard_bundle_env "$prefix"
-  if [[ -n "$kept_apps" ]]; then
-    export HOMEBREW_BUNDLE_CASK_SKIP="${HOMEBREW_BUNDLE_CASK_SKIP:-} $kept_apps"
+  if [[ -n "$kept_brew" ]]; then
+    export HOMEBREW_BUNDLE_BREW_SKIP="${HOMEBREW_BUNDLE_BREW_SKIP:-} $kept_brew"
+  fi
+  if [[ -n "$kept_cask" ]]; then
+    export HOMEBREW_BUNDLE_CASK_SKIP="${HOMEBREW_BUNDLE_CASK_SKIP:-} $kept_cask"
   fi
   if [[ "$action" == check ]]; then
     # A check only reads; keep Homebrew from updating itself first.
@@ -852,7 +907,7 @@ cmd_doctor() {
   setup_paths
   if [[ "$command_name" == doctor ]]; then note_login_mise_path; fi
   local kept_paths="${1:-}" line
-  local failures=0 mode label tool output errors local_bin_count i bin kind found missing
+  local failures=0 mode label tool output errors local_bin_count i bin found missing
   local -a runtimes=(node pnpm java javac) login_bins=() cli=(brew)
   ok() { echo "ok: $*"; }
   bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
@@ -872,18 +927,7 @@ cmd_doctor() {
     bad "Homebrew is not installed; run ./devsetup bootstrap"
   fi
 
-  # Brewfile uses literal names (validated by make check). Only map exceptions
-  # where the package name is different from the command it provides.
-  while IFS='"' read -r kind tool _ || [[ -n "$kind" ]]; do
-    case "$kind" in 'brew '|'cask ') ;; *) continue ;; esac
-    case "$tool" in
-      ripgrep) tool=rg ;;
-      eas-cli) tool=eas ;;
-      kimi-code) tool=kimi ;;
-      claude-code) tool=claude ;;
-    esac
-    cli+=("$tool")
-  done < "$REPO_ROOT/Brewfile"
+  while read -r _ _ tool; do cli+=("$tool"); done < <(base_tools)
 
   errors="$(mktemp "${TMPDIR:-/tmp}/devsetup-doctor.XXXXXX")"
   for mode in -lic -ic -lc; do
