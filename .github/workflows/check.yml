@@ -40,3 +40,8 @@ jobs:
           changes="$(./devsetup diff)"
           test -z "$changes" || { echo "Home files still differ after install" >&2; exit 1; }
           ./tooling/tests/mise_test.sh --installed "$DEVSETUP_HOME"
+      # Only a disposable Mac can show that macOS accepts each preference.
+      - name: Apply and verify the macOS preferences
+        run: |
+          ./devsetup macos apply
+          ./devsetup macos check

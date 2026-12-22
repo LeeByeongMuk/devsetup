@@ -20,4 +20,5 @@
 | 웹 | [임시 프로젝트](../tooling/tests/mise_test.sh)에서 Node·pnpm 버전 출처, 잠금 파일 설치, 테스트와 Git 훅 실행 | 실제 프로젝트의 IDE 작업과 GitHub Desktop 커밋 훅에서 동일 버전 확인 |
 | Android | JDK로 Java 17 대상 컴파일과 실행 확인 | [IDE와 CLI의 JDK](manual-setup.md#프로젝트별-도구)를 맞추고 프로젝트의 Gradle Wrapper로 디버그 빌드 |
 | [VS Code](manual-setup.md#vs-code) | 임시 프로필에서 확장 14개 설치, 탐색기의 `Ctrl+N`·`Ctrl+Shift+N`과 터미널의 `Shift+Enter` 확인 | 기존 프로필을 유지한다면 확장 목록과 단축키 충돌 확인 |
+| [macOS 설정](manual-setup.md#macos) | [macOS CI](../.github/workflows/check.yml)에서 `macos apply` 후 `macos check` 통과 | 로그아웃 후 다시 로그인해 다크 모드, Dock, Finder와 한영 전환 확인 |
 | [Ghostty](manual-setup.md#ghostty) | 테마, 글꼴 및 두 키 매핑을 Ghostty CLI로 확인 | 사용하는 터미널 앱에서 `Shift+Enter` 줄바꿈과 `Cmd+V` 이미지 첨부 확인 |
