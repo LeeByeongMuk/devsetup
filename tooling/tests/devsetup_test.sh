@@ -1137,8 +1137,12 @@ esac
 STUB
 cat > "$prefix/bin/git" <<'STUB'
 #!/bin/sh
-[ "$*" = 'lfs install --skip-repo' ] && [ "$HOME" -ef "$PWD" ] || exit 1
-touch "$HOME/lfs-installed"
+[ "$HOME" -ef "$PWD" ] || exit 1
+case "$*" in
+  'config --get-regexp ^filter[.]lfs[.](clean|smudge|process)$') [ -e "$HOME/lfs-configured" ] ;;
+  'lfs install --skip-repo') touch "${GIT_CONFIG_GLOBAL:-$HOME/lfs-installed}" ;;
+  *) exit 1 ;;
+esac
 STUB
 chmod +x "$prefix/bin/git"
 cat > "$prefix/bin/mise" <<'STUB'
@@ -1275,7 +1279,7 @@ in_install_home() {
 }
 : > "$DEVSETUP_TEST_ARGS"
 DEVSETUP_TEST_LOCKS="$install_home/.local/state" MISE_DATA_DIR="$TEST_ROOT/caller-only-data" XDG_CONFIG_HOME="$TEST_ROOT/caller-only-config" \
-  in_install_home install < /dev/null > "$TEST_ROOT/install.out"
+  GIT_CONFIG_GLOBAL="$TEST_ROOT/caller-only-gitconfig" in_install_home install < /dev/null > "$TEST_ROOT/install.out"
 has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the base package group'
 has_argument "--file=$REPO_ROOT/Brewfile.apps" || fail 'install missed required apps'
 if has_argument "--file=$REPO_ROOT/Brewfile.optional"; then fail 'install included optional apps'; fi
@@ -1295,6 +1299,13 @@ if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile.apps in_install_home install < /dev/n
   fail 'install reported success after the app installation failed'
 fi
 [[ -f "$install_home/mise-installed" ]] || fail 'a failed app installation held back the runtimes'
+
+echo 'scenario: install leaves Git LFS filters that are already set'
+rm "$install_home/lfs-installed"
+touch "$install_home/lfs-configured"
+in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with existing Git LFS filters'
+[[ ! -e "$install_home/lfs-installed" ]] || fail 'install replaced the existing Git LFS filters'
+rm "$install_home/lfs-configured"
 
 echo 'scenario: install and doctor ignore startup output and return home past a cd alias'
 cat > "$install_home/.zshenv" <<'EOF'
@@ -1374,7 +1385,9 @@ touch "$install_home/mise.toml"
 HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/custom config" \
   MISE_IGNORED_CONFIG_PATHS="$install_home/mise.toml" MISE_NODE_VERSION=caller-version MISE_PYTHON_VERSION=caller-version \
   MISE_ENV=caller-profile MISE_PROFILE=caller-profile MISE_ENVIRONMENT=caller-profile \
+  GIT_CONFIG_GLOBAL="$install_home/custom-gitconfig" \
   in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install or doctor ignored custom mise directories'
+[[ -f "$install_home/custom-gitconfig" ]] || fail 'Git LFS setup ignored the current global Git config'
 if grep -Fq 'Note: login shells select' "$TEST_ROOT/install.out"; then fail 'install reported a caller override as login-only'; fi
 rm "$install_home/mise.toml"
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'doctor did not complete with custom directories'

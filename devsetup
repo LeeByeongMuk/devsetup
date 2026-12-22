@@ -860,9 +860,9 @@ run_in_target_home() (
     if [[ "$destination" -ef "$HOME" ]]; then
       if [[ -n "${ZDOTDIR+x}" ]]; then environment+=("ZDOTDIR=$ZDOTDIR"); fi
       # Keep the same config search paths when starting with a fresh PATH.
-      for name in ${!XDG_@} ${!MISE_@}; do
+      for name in ${!XDG_@} ${!MISE_@} ${!GIT_CONFIG_GLOBAL@}; do
         case "$name" in
-          XDG_*_HOME|MISE_*_DIR|MISE_TILDE_HOME|MISE_CONFIG_FILE|MISE_GLOBAL_CONFIG_FILE|\
+          XDG_*_HOME|GIT_CONFIG_GLOBAL|MISE_*_DIR|MISE_TILDE_HOME|MISE_CONFIG_FILE|MISE_GLOBAL_CONFIG_FILE|\
           MISE_GLOBAL_CONFIG_ROOT|MISE_SYSTEM_CONFIG_FILE|MISE_IGNORED_CONFIG_PATHS|MISE_CEILING_PATHS)
             environment+=("$name=${!name}") ;;
         esac
@@ -1064,7 +1064,10 @@ cmd_install() {
   cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
   ( cmd_packages install )
   # Configure LFS filters without touching this checkout's hooks or Git identity.
-  run_in_target_home -i PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" git lfs install --skip-repo
+  # Existing filters are the user's choice, for example with --skip-smudge.
+  run_in_target_home -i PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" /bin/sh -c '
+    git config --get-regexp "^filter[.]lfs[.](clean|smudge|process)$" >/dev/null || exec git lfs install --skip-repo
+  '
   cmd_apply kept_paths
   release_home_lock
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
