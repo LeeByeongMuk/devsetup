@@ -63,7 +63,7 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 | --- | --- |
 | 웹과 Git 훅 | 프로젝트 루트와 하위 폴더에서 `node --version`과 `pnpm --version` 또는 `npm --version`을 비교하세요. `git -C`는 현재 셸의 Node 경로를 물려줄 수 있으므로 먼저 저장소로 이동하세요. [Git 훅](https://git-scm.com/docs/githooks) · [mise 경로 선택](https://mise.jdx.dev/dev-tools/shims.html) |
 | Android | [Gradle Wrapper와 JDK 호환성](https://docs.gradle.org/current/userguide/compatibility.html)을 확인하고 [IDE의 Gradle JDK와 `JAVA_HOME`](https://developer.android.com/build/jdks)을 맞추세요. JDK 17이 필요하면 `mise.local.toml`의 `[tools]`에 `java = "temurin-17"`을 지정합니다. SDK·Build Tools·NDK는 프로젝트 요구사항에 맞춥니다. |
-| iOS | [Xcode](https://apps.apple.com/kr/app/xcode/id497799835)와 필요한 시뮬레이터를 설치하세요. |
+| iOS | [Xcode](#앱과-계정)와 필요한 시뮬레이터를 설치하세요. |
 | 컨테이너 | Docker Desktop을 열고 권한을 검토한 뒤 `docker version`에 서버 정보가 나오는지 확인하세요. |
 | Python | `uv.lock`이 있으면 `uv sync --locked`로 설치하세요. |
 
@@ -71,6 +71,7 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 
 - **WebStorm** — Toolbox에서 만든 실행 명령은 새 터미널에서 `command -v webstorm`으로 확인하세요.
 - **App Store** — [Homebrew Bundle](https://docs.brew.sh/Brew-Bundle-and-Brewfile)은 [선택 앱](../Brewfile.optional) 설치에 필요한 경우 [mas](https://github.com/mas-cli/mas)도 설치합니다. 실패하면 App Store에서 [Amphetamine](https://apps.apple.com/kr/app/amphetamine/id937984704)과 [카카오톡](https://apps.apple.com/kr/app/kakaotalk/id869223134)을 직접 받으세요.
+- **Xcode** — [App Store](https://apps.apple.com/kr/app/xcode/id497799835)에서 설치하세요.
 - **egasu** — [정식 릴리스](https://github.com/kimchanhyung98/egasu/releases/latest)에서 DMG를 열고 egasu를 응용 프로그램 폴더로 옮기세요.
 - **에이전트** — 설정과 훅이 필요하면 [dotagents의 managed 설치](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md#managed-설치)로 연결합니다. [기존 설치에서 전환](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/designs/install-layouts.md#이행과-제거)할 때는 Claude 설정과 Codex 훅을 먼저 백업하세요. 설치 후 dotagents에서 `make doctor`, Codex에서 `/hooks`로 확인하세요.
 

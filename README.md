@@ -30,7 +30,7 @@ Claude Code는 명령줄 도구로, Docker는 데스크톱 앱으로 설치합�
 ### 선택 설치
 
 - [Brewfile.optional](Brewfile.optional) — Ghostty, Herdr TUI, GitHub Desktop, Rectangle, Amphetamine, 카카오톡. Mac App Store에 로그인한 뒤 `./devsetup packages install optional`을 실행하세요. Ghostty만 필요하면 `brew install --cask ghostty`를 사용하세요.
-- [Xcode](https://apps.apple.com/kr/app/xcode/id497799835)와 [egasu](https://github.com/kimchanhyung98/egasu/releases/latest) — 각각 App Store와 정식 릴리스의 DMG에서 직접 설치합니다.
+- [Xcode와 egasu](docs/manual-setup.md#앱과-계정) — 각각 App Store와 정식 릴리스의 DMG에서 직접 설치합니다.
 - [macOS 설정](docs/manual-setup.md#macos) — 다크 모드, Dock, Finder, 한영 입력 소스는 `./devsetup macos apply`를 실행할 때만 바뀝니다.
 
 기존 앱은 `/Applications`와 `~/Applications`에서 찾습니다. Toolbox로 설치한 WebStorm도 유지합니다. **로그인 정보, 채팅 기록, Chrome 프로필은 옮기지 않습니다.**
