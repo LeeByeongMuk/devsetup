@@ -45,13 +45,23 @@ func enabled(_ source: TISInputSource) -> Bool {
     guard let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnabled) else { return false }
     return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(value).takeUnretainedValue())
 }
-for (name, id) in [("ABC", "com.apple.keylayout.ABC"), ("Korean 2-Set", "com.apple.inputmethod.Korean.2SetKorean")] {
-    let source = sources.first { item in
+func source(_ id: String) -> TISInputSource? {
+    sources.first { item in
         guard let value = TISGetInputSourceProperty(item, kTISPropertyInputSourceID) else { return false }
         return Unmanaged<CFString>.fromOpaque(value).takeUnretainedValue() as String == id
     }
-    if let source, apply, !enabled(source) { TISEnableInputSource(source) }
-    let active = source.map(enabled) ?? false
+}
+// macOS only enables an input mode after the input method that owns it.
+let inputs = [
+    ("ABC", ["com.apple.keylayout.ABC"]),
+    ("Korean 2-Set", ["com.apple.inputmethod.Korean", "com.apple.inputmethod.Korean.2SetKorean"]),
+]
+for (name, ids) in inputs {
+    let parts = ids.compactMap(source)
+    if apply {
+        for part in parts where !enabled(part) { TISEnableInputSource(part) }
+    }
+    let active = parts.count == ids.count && parts.allSatisfy(enabled)
     print("\(name): \(active ? "enabled" : "add in System Settings > Keyboard")")
     if !active { differences += 1 }
 }
