@@ -35,7 +35,10 @@ Claude Code는 명령줄 도구로, Docker는 데스크톱 앱으로 설치합�
 
 기존 앱은 `/Applications`와 `~/Applications`에서 찾습니다. Toolbox로 설치한 WebStorm도 유지합니다. **로그인 정보, 채팅 기록, Chrome 프로필은 옮기지 않습니다.**
 
-Homebrew 밖에서 설치한 명령줄 도구도 그대로 둡니다. `~/.local/bin`, `~/.bun/bin`, `~/.kimi-code/bin`과 Homebrew의 `bin`에서 찾고, 터미널에서 설치할 때는 도구마다 Homebrew 패키지도 설치할지 묻습니다. Enter를 누르면 기존 도구를 유지합니다. devsetup이 직접 실행하는 chezmoi, Git, Git LFS, mise는 항상 Homebrew로 설치합니다. [Homebrew 패키지로 바꾸기](docs/manual-setup.md#설치-문제-해결)
+Homebrew 밖에서 설치한 명령줄 도구도 그대로 둡니다. devsetup이 직접 실행하는 chezmoi, Git, Git LFS, mise는 항상 Homebrew로 설치합니다.
+
+- `~/.local/bin`, `~/.bun/bin`, `~/.kimi-code/bin`에 있는 도구 — 터미널에서 설치할 때 Homebrew 패키지도 설치할지 묻습니다. Enter를 누르면 기존 도구만 유지합니다. 질문에 `stays first on PATH`가 있으면 `y`를 입력해도 기존 도구가 먼저 실행됩니다.
+- 다른 방법으로 Homebrew의 `bin`에 넣은 명령 — 예를 들어 Homebrew의 npm으로 전역 설치한 EAS CLI입니다. Homebrew 패키지와 충돌하므로 묻지 않고 유지합니다. [Homebrew 패키지로 바꾸기](docs/manual-setup.md#설치-문제-해결)
 
 ## 빠른 시작
 
@@ -76,11 +79,13 @@ cd devsetup
 
 [devsetup](devsetup)의 `cmd_install()`이 아래 순서로 실행됩니다.
 
-1. Homebrew와 기본 도구를 설치하고 [Git LFS 필터](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-install.adoc)를 초기화합니다. 저장소 훅과 Git 신원 설정은 유지합니다.
+1. Homebrew와 기본 도구를 설치하고, [Git LFS 필터](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-install.adoc)가 없으면 설정합니다. 기존 필터, 저장소 훅과 Git 신원 설정은 유지합니다.
 2. 홈 설정을 적용합니다.
 3. [설치 스크립트](tooling/scripts/install-runtimes.zsh)가 `mise install`로 [기본 버전](home/dot_config/mise/config.toml)의 Node.js, pnpm, JDK를 설치합니다.
-4. 필수 앱, 글꼴, 확장을 설치합니다. 여기서 실패해도 앞 단계의 도구와 런타임은 남습니다. 원인을 해결한 뒤 다시 실행하세요.
+4. 필수 앱, 글꼴, 확장을 설치합니다.
 5. `doctor`가 각 셸에서 필수 명령과 `node`, `pnpm`, `java`, `javac`의 경로와 실행 여부를 확인합니다.
+
+기본 도구 설치에 실패하거나 홈 설정 적용을 멈추면 설치를 바로 끝냅니다. Git LFS, 런타임, 앱 설치는 실패해도 나머지 단계를 계속하고 마지막에 종료 코드 1을 반환합니다. `error`로 표시된 원인을 해결한 뒤 다시 실행하세요.
 
 Homebrew가 의존성으로 Node.js를 설치할 수도 있습니다. 실제 선택된 버전은 `mise current`와 `node --version`으로 확인하세요. [프로젝트별 버전 선택](docs/manual-setup.md#프로젝트별-도구)
 

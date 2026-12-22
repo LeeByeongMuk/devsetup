@@ -93,13 +93,13 @@ devsetup은 `~/.config/git/ignore`와 `~/.config/ghostty/config.ghostty`를 관�
 
 ## 설치 문제 해결
 
-- **pnpm 설치 중 Sigstore의 `bad protocol version`** — `brew update && brew upgrade mise`로 갱신하고 `./devsetup install`을 다시 실행하세요. [mise 수정 내역](https://github.com/jdx/mise/pull/16410)
+- **pnpm 설치 중 `bad protocol version` 또는 `artifact attestations verification failed`** — 오래된 mise에서 생깁니다. `brew update && brew upgrade mise`로 갱신하고 `./devsetup install`을 다시 실행하세요. 갱신한 뒤에도 실패하면 검증을 끄지 말고 mise의 이슈를 확인하세요. [Sigstore 연결 수정 내역](https://github.com/jdx/mise/pull/16410)
 - **chezmoi의 `unknown flag`** — [chezmoi 2.71.0](https://github.com/twpayne/chezmoi/releases/tag/v2.71.0) 이상이 필요합니다. `brew update && brew upgrade chezmoi` 후 다시 실행하세요.
 - **`Bundle cleanup settings` 오류** — 다른 그룹의 패키지가 삭제되지 않도록 설치를 중단합니다. 표시된 [brew.env](https://docs.brew.sh/Manpage#environment)에서 `HOMEBREW_BUNDLE_INSTALL_CLEANUP`과 `HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP`을 확인하세요.
-- **`cannot preserve existing apps` 또는 `tools` 오류** — 표시된 brew.env가 건너뛸 목록을 새 값으로 바꿔서, 유지하려던 앱이나 도구가 다시 설치될 수 있을 때 중단합니다. 오류에 나온 `HOMEBREW_BUNDLE_CASK_SKIP` 또는 `HOMEBREW_BUNDLE_BREW_SKIP` 줄을 지우거나 `+=`로 바꿔 값을 덧붙이세요.
+- **`cannot preserve existing apps or tools` 오류** — 표시된 brew.env가 건너뛸 목록을 새 값으로 바꿔서, 유지하려던 앱이나 도구가 다시 설치될 수 있을 때 중단합니다. 오류에 나온 `HOMEBREW_BUNDLE_CASK_SKIP` 또는 `HOMEBREW_BUNDLE_BREW_SKIP` 줄을 지우거나 `+=`로 바꿔 값을 덧붙이세요.
 - **`Bundle skip settings hide packages` 오류** — `packages check`와 `doctor`는 건너뛰도록 설정한 패키지도 필수 항목으로 확인합니다. 표시된 brew.env의 건너뛸 목록에서 해당 패키지를 빼세요.
 - **`VS Code is missing its code launcher` 오류** — 확장이 다른 편집기에 설치되지 않도록 중단합니다. VS Code를 다시 설치한 뒤 `./devsetup packages install apps`를 실행하세요.
-- **기존 도구를 Homebrew 패키지로 바꿀 때** — 기존 도구를 지우고 `./devsetup packages install`을 다시 실행하세요. npm 전역 설치처럼 Homebrew의 `bin`에 있는 명령은 지우지 않고 설치하면 링크 충돌로 실패합니다.
+- **기존 도구를 Homebrew 패키지로 바꿀 때** — 기존 도구를 지우고 `./devsetup packages install`을 다시 실행하세요. npm으로 Homebrew의 `bin`에 설치한 EAS CLI는 `npm uninstall -g --prefix "$(brew --prefix)" eas-cli`로 지웁니다.
 - **`doctor`의 `does not find` 오류** — 표시된 셸이 필수 명령을 찾지 못했습니다. `./devsetup packages check`로 설치 여부를 확인하고, 설치되어 있다면 [셸과 설정 경로](#셸과-설정-경로)에서 PATH를 확인하세요.
 - **`doctor`의 JDK 검사 실패** — 홈에서 `mise which java`와 `mise which javac`가 같은 JDK의 `bin`을 가리키는지 확인하세요. [mise JDK 설정](https://mise.jdx.dev/lang/java.html)
 - **앱과 터미널의 버전 불일치** — [셸과 설정 경로](#셸과-설정-경로)에서 실행 경로와 버전을 확인하세요.
