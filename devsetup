@@ -1096,7 +1096,9 @@ case "$command_name" in
   doctor) cmd_doctor ;;
   macos)
     [[ "${1:-}" == check || "${1:-}" == apply ]] || fail "usage: ./devsetup macos check|apply"
-    [[ "${DEVSETUP_HOME:-$HOME}" -ef "$HOME" ]] || fail "macos only supports the current user's home"
+    # defaults and the input source API always change the account's own home.
+    [[ "${DEVSETUP_HOME:-$HOME}" -ef "$(/usr/bin/perl -e 'print +(getpwuid $<)[7]')" ]] ||
+      fail "macos only supports the current user's home"
     exec /usr/bin/swift "$REPO_ROOT/tooling/scripts/macos.swift" "$1" ;;
   *) usage >&2; fail "unknown command: $command_name" ;;
 esac

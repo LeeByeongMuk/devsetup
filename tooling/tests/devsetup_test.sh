@@ -39,7 +39,13 @@ if "$devsetup" frobnicate > /dev/null 2>&1; then fail 'an unknown command was ac
 echo 'scenario: unsupported apply arguments are rejected before opening the home or state'
 argument_home="$TEST_ROOT/argument-home"
 mkdir "$argument_home"
-if DEVSETUP_HOME="$argument_home" "$devsetup" macos check > /dev/null 2>&1; then fail 'macos accepted another home'; fi
+# defaults ignores HOME, so redirecting both variables is still another home.
+for caller_home in "$HOME" "$argument_home"; do
+  if HOME="$caller_home" DEVSETUP_HOME="$argument_home" "$devsetup" macos check > /dev/null 2> "$TEST_ROOT/error"; then
+    fail 'macos accepted another home'
+  fi
+  grep -Fq "macos only supports the current user's home" "$TEST_ROOT/error" || fail 'macos did not stop at the home check'
+done
 if "$devsetup" macos invalid > /dev/null 2>&1; then fail 'macos accepted an unsupported operation'; fi
 if env DEVSETUP_HOME="$argument_home" XDG_STATE_HOME="$TEST_ROOT/argument-state" CHEZMOI_BIN=/usr/bin/true \
     "$devsetup" apply --dry-run > /dev/null 2> "$TEST_ROOT/error"; then
