@@ -28,6 +28,10 @@ if (( $+commands[mise] )); then
   eval "$(mise activate zsh)"
 fi
 
+# Ghostty sends Shift+Enter as a separate key. At the prompt it is still Enter.
+bindkey -M emacs '^[[13;2u' accept-line
+bindkey -M viins '^[[13;2u' accept-line
+
 if [[ -r ~/.zshrc.local ]]; then
   source ~/.zshrc.local
 fi

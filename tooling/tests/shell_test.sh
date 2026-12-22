@@ -66,6 +66,10 @@ for flags in -lic -ic; do
   grep -q ' mise=zsh ' <<< "$output" || fail "zsh $flags did not activate mise"
   grep -q " bun=$home/.bun:loaded " <<< "$output" || fail "zsh $flags did not set up Bun and its completion"
   grep -q ' rc=read ' <<< "$output" || fail "zsh $flags did not read ~/.zshrc.local"
+  for keymap in emacs viins; do
+    grep -Fxq '"^[[13;2u" accept-line' <<< "$(start_zsh "$flags" "bindkey -M $keymap '^[[13;2u'")" ||
+      fail "Shift+Enter from Ghostty is not Enter in the $keymap keymap of zsh $flags"
+  done
   [[ "$(count_in_path "$output" "$home/.local/bin")" == 1 ]] || fail "zsh $flags does not have ~/.local/bin on PATH once"
   [[ -z "$(path_lines "$output" | sort | uniq -d)" ]] || fail "zsh $flags repeats a PATH entry"
   bun_at="$(position_in_path "$output" "$home/.bun/bin")"
