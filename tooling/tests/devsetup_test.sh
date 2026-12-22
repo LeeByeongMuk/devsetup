@@ -509,7 +509,7 @@ cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'skip changed the existi
 [[ "$(mode_of "$home/.zshrc")" == 600 ]] || fail 'skip changed the mode of .zshrc'
 [[ -L "$home/.zprofile" && "$(readlink "$home/.zprofile")" == profile-source ]] || fail 'skip replaced the linked .zprofile'
 [[ "$(cat "$home/.config/git/ignore")" == '# my own ignore rules' ]] || fail 'skip changed the existing Git ignore file'
-[[ -f "$home/.config/ghostty/config.ghostty" ]] || fail 'skipping conflicts kept apply from adding new files'
+[[ -f "$home/.config/ghostty/config.ghostty" && -f "$home/.config/mise/config.toml" ]] || fail 'skipping conflicts kept apply from adding new files'
 [[ -z "$(run_home backups)" ]] || fail 'apply published an undo backup containing only skipped files'
 
 # Exercise restore of changed files alongside a newly added file.
@@ -1221,6 +1221,8 @@ for tool in node pnpm java javac; do
     grep -Fxq "ok: $label runs the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool in $label"
   done
 done
+if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without the base packages'; fi
+grep -Fqx 'error: base packages are missing; run ./devsetup packages check base' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing base packages'
 
 echo 'scenario: doctor accepts a tool kept outside Homebrew that every shell finds'
 mkdir -p "$home/.local/bin"
@@ -1286,6 +1288,7 @@ has_argument "--file=$REPO_ROOT/Brewfile.apps" || fail 'install missed required 
 if has_argument "--file=$REPO_ROOT/Brewfile.optional"; then fail 'install included optional apps'; fi
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'full install did not complete doctor'
 [[ -f "$install_home/lfs-installed" ]] || fail 'missed Git LFS setup in the target home'
+[[ -f "$install_home/mise-installed" ]] || fail 'full install did not install the runtimes'
 grep -Fqx 'ok: required apps and extensions are installed' "$TEST_ROOT/install.out" || fail 'doctor missed required apps'
 : > "$DEVSETUP_TEST_ARGS"
 in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out"
