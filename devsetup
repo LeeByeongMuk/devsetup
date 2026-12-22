@@ -1059,7 +1059,8 @@ cmd_doctor() {
 }
 
 cmd_install() {
-  local mise kept_paths=''
+  local mise kept_paths='' failed=0
+  step_failed() { echo "error: $*" >&2; failed=1; }
   setup_paths
   cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
   ( cmd_packages install )
@@ -1067,20 +1068,26 @@ cmd_install() {
   # Existing filters are the user's choice, for example with --skip-smudge.
   run_in_target_home -i PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" /bin/sh -c '
     git config --get-regexp "^filter[.]lfs[.](clean|smudge|process)$" >/dev/null || exec git lfs install --skip-repo
-  '
+  ' || step_failed "Git LFS was not set up; run git lfs install --skip-repo"
   cmd_apply kept_paths
   release_home_lock
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
   note_login_mise_path
+  # The steps below do not need each other, and doctor names what is missing.
+  # A tool can report Ctrl-C as an ordinary failure, so stop for it here.
+  trap 'exit 130' INT
   # Read the target's login settings and select its home config even when a
   # startup file changes directory. Leave network/proxy settings available.
   # Stay non-interactive: ~/.zshrc may hand a terminal to another program.
   run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 \
-    zsh -l "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise" "$REPO_ROOT/home/dot_config/mise/config.toml"
-  # Apps come last so that a failed download cannot hold back the runtimes.
+    zsh -l "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise" "$REPO_ROOT/home/dot_config/mise/config.toml" ||
+    step_failed "some runtimes were not installed; if mise is outdated, run brew update && brew upgrade mise"
   # Apply has already seeded new profiles before VS Code installs extensions.
-  if [[ "$cli_only" == 0 ]]; then ( cmd_packages install apps ); fi
+  if [[ "$cli_only" == 0 ]]; then
+    ( cmd_packages install apps ) || step_failed "some apps, fonts or extensions were not installed"
+  fi
   cmd_doctor "$kept_paths"
+  [[ "$failed" == 0 ]] || fail "install could not finish every step; see the errors above"
 }
 
 cli_only=0

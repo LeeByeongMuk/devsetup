@@ -1126,10 +1126,11 @@ case "\$1" in
   --version) echo 'Homebrew test' ;;
   --prefix) echo '$prefix' ;;
   bundle)
-    if [ "\$2" = install ]; then
-      printf '%s\n' "\$@" >> "\$DEVSETUP_TEST_ARGS"
-      [ "\${4##*/}" != "\${DEVSETUP_TEST_FAILING_BREWFILE:-}" ] || exit 1
-    fi
+    [ "\$2" != install ] || printf '%s\n' "\$@" >> "\$DEVSETUP_TEST_ARGS"
+    for last do :; done
+    # Homebrew handles Ctrl-C itself and exits with an ordinary status.
+    if [ "\${last##*/}" = "\${DEVSETUP_TEST_INTERRUPTED_BREWFILE:-}" ]; then trap '' INT; kill -INT 0; exit 130; fi
+    [ "\${last##*/}" != "\${DEVSETUP_TEST_FAILING_BREWFILE:-}" ] || exit 1
     [ -z "\${DEVSETUP_TEST_REQUIRED_SKIP:-}" ] ||
       case " \${HOMEBREW_BUNDLE_CASK_SKIP:-} " in *" \$DEVSETUP_TEST_REQUIRED_SKIP "*) ;; *) exit 1 ;; esac
     exit 0 ;;
@@ -1140,7 +1141,7 @@ cat > "$prefix/bin/git" <<'STUB'
 [ "$HOME" -ef "$PWD" ] || exit 1
 case "$*" in
   'config --get-regexp ^filter[.]lfs[.](clean|smudge|process)$') [ -e "$HOME/lfs-configured" ] ;;
-  'lfs install --skip-repo') touch "${GIT_CONFIG_GLOBAL:-$HOME/lfs-installed}" ;;
+  'lfs install --skip-repo') [ ! -e "$HOME/lfs-broken" ] && touch "${GIT_CONFIG_GLOBAL:-$HOME/lfs-installed}" ;;
   *) exit 1 ;;
 esac
 STUB
@@ -1293,12 +1294,27 @@ if has_argument "--file=$REPO_ROOT/Brewfile.apps" || grep -q 'required apps and 
 fi
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'CLI-only install did not complete doctor'
 
-echo 'scenario: a failed app installation does not hold back the runtimes'
+echo 'scenario: install finishes the other steps and doctor after one step fails'
 rm "$install_home/mise-installed"
 if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile.apps in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1; then
   fail 'install reported success after the app installation failed'
 fi
 [[ -f "$install_home/mise-installed" ]] || fail 'a failed app installation held back the runtimes'
+grep -Fqx 'error: required apps and extensions are missing; run ./devsetup packages check apps' "$TEST_ROOT/install.out" ||
+  fail 'doctor did not follow a failed app installation'
+# The stub mise fails without node, as an outdated mise can for one runtime.
+mv "$install_home/test-runtimes/node" "$install_home/hidden-node"
+: > "$DEVSETUP_TEST_ARGS"
+if in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without the runtimes'; fi
+has_argument "--file=$REPO_ROOT/Brewfile.apps" || fail 'failed runtimes held back the apps'
+grep -Fq 'brew upgrade mise' "$TEST_ROOT/install.out" || fail 'install did not explain the failed runtimes'
+grep -Fq 'error: login shell could not run the mise-managed node' "$TEST_ROOT/install.out" || fail 'doctor did not follow the failed runtimes'
+mv "$install_home/hidden-node" "$install_home/test-runtimes/node"
+touch "$install_home/lfs-broken"
+if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without Git LFS'; fi
+grep -Fqx 'error: Git LFS was not set up; run git lfs install --skip-repo' "$TEST_ROOT/install.out" || fail 'install did not explain the Git LFS failure'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'a Git LFS failure held back the later steps'
+rm "$install_home/lfs-broken"
 
 echo 'scenario: install leaves Git LFS filters that are already set'
 rm "$install_home/lfs-installed"
@@ -1306,6 +1322,16 @@ touch "$install_home/lfs-configured"
 in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with existing Git LFS filters'
 [[ ! -e "$install_home/lfs-installed" ]] || fail 'install replaced the existing Git LFS filters'
 rm "$install_home/lfs-configured"
+
+echo 'scenario: Ctrl-C ends the installation instead of moving on to the next step'
+code=0
+# A test started in the background would otherwise pass on an ignored signal.
+env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$install_home" XDG_STATE_HOME="$install_home/.local/state" \
+  DEVSETUP_TEST_INTERRUPTED_BREWFILE=Brewfile.apps \
+  /usr/bin/perl -e '$SIG{INT} = "DEFAULT"; setpgrp or die $!; exec @ARGV or die $!' "$devsetup" install \
+  < /dev/null > "$TEST_ROOT/install.out" 2>&1 || code=$?
+[[ "$code" == 130 ]] || fail "install ended with $code after Ctrl-C"
+if grep -Fq 'ok: base packages are installed' "$TEST_ROOT/install.out"; then fail 'install went on after Ctrl-C'; fi
 
 echo 'scenario: install and doctor ignore startup output and return home past a cd alias'
 cat > "$install_home/.zshenv" <<'EOF'
