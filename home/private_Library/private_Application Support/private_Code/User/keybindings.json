@@ -2,12 +2,12 @@
     {
         "key": "ctrl+n",
         "command": "explorer.newFile",
-        "when": "!editorFocus && !terminalFocus"
+        "when": "filesExplorerFocus && !inputFocus"
     },
     {
         "key": "ctrl+shift+n",
         "command": "explorer.newFolder",
-        "when": "!editorFocus && !terminalFocus"
+        "when": "filesExplorerFocus && !inputFocus"
     },
     {
         "key": "shift+enter",

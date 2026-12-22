@@ -325,8 +325,8 @@ if command -v jq >/dev/null 2>&1; then
     length == 1 and (.[0] |
       type == "array" and
       all(.[]; (.key | type == "string") and (.command | type == "string")) and
-      any(.[]; .key == "ctrl+n" and .command == "explorer.newFile" and .when == "!editorFocus && !terminalFocus") and
-      any(.[]; .key == "ctrl+shift+n" and .command == "explorer.newFolder" and .when == "!editorFocus && !terminalFocus") and
+      any(.[]; .key == "ctrl+n" and .command == "explorer.newFile" and .when == "filesExplorerFocus && !inputFocus") and
+      any(.[]; .key == "ctrl+shift+n" and .command == "explorer.newFolder" and .when == "filesExplorerFocus && !inputFocus") and
       ([.[] | select((.key | ascii_downcase) == "shift+enter" and
                      (.when == null or .when == "terminalFocus"))] | last |
         .when == "terminalFocus" and
