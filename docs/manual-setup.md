@@ -26,7 +26,7 @@ code --list-extensions | sort
 
 [`~/.config/ghostty/config.ghostty`](../home/dot_config/ghostty/config.ghostty)의 기본값은 JetBrains Mono 14pt, 가로·세로 여백 8, 최소 대비 1입니다. 밝은 모드에서는 [Herdr Paper](../home/dot_config/ghostty/themes/Herdr%20Paper), 어두운 모드에서는 [Herdr Graphite](../home/dot_config/ghostty/themes/Herdr%20Graphite)를 씁니다.
 
-- `Shift+Enter`는 일반 Enter와 구분되는 `CSI 13;2u`를 보냅니다. 여러 줄을 지원하는 프로그램에서 줄이 바뀌는지 확인하세요.
+- `Shift+Enter`는 일반 Enter와 구분되는 `CSI 13;2u`를 보냅니다. 여러 줄을 지원하는 프로그램에서 줄이 바뀌는지 확인하세요. zsh 프롬프트에서는 일반 Enter처럼 명령을 실행합니다.
 - `Cmd+V`는 [기본 붙여넣기](https://ghostty.org/docs/config/keybind/reference#paste_from_clipboard)입니다. [이미지 첨부](https://ghostty.org/docs/install/release-notes/1-4-0)는 실행 중인 프로그램도 지원해야 합니다. 전송 전에 첨부 표시를 확인하세요. [Claude Code](https://code.claude.com/docs/en/interactive-mode)에서는 `Ctrl+V`도 사용할 수 있습니다.
 
 `ghostty +validate-config`로 문법을, `ghostty +list-keybinds`로 키 설정을 확인하세요. [macOS 전용 설정](https://ghostty.org/docs/config)인 `~/Library/Application Support/com.mitchellh.ghostty/config.ghostty`에 같은 항목이 있으면 그 값이 우선합니다.
@@ -48,7 +48,7 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 
 | 대상 | `./devsetup macos apply` 실행 결과 |
 | --- | --- |
-| 화면 모드 | 다크 모드 |
+| 화면 모드 | 다크 모드. 시간에 따라 바뀌는 `자동`은 끄기 |
 | Dock | 자동 숨김 켜기, 아이콘 크기 50 |
 | Finder | 기본 보기를 목록으로 지정 |
 | 키보드 | ABC와 한글 두벌식 중 빠진 입력 소스만 활성화 |
@@ -86,10 +86,10 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 
 ### XDG_CONFIG_HOME을 바꾼 경우
 
-devsetup은 `~/.config/git/ignore`와 `~/.config/ghostty/config.ghostty`를 관리합니다. `doctor`가 통과해도 앱이 다른 경로를 읽을 수 있습니다.
+devsetup은 `~/.config/git/ignore`와 `~/.config/ghostty/`의 설정과 테마를 관리합니다. `doctor`가 통과해도 앱이 다른 경로를 읽을 수 있습니다.
 
 - **Git** — [공통 제외 규칙](../home/dot_config/private_git/private_ignore)은 `mise.local.toml`과 `.claude/settings.local.json`을 무시합니다. `git config --path --get core.excludesFile`에 경로가 없으면 [기본 경로](https://git-scm.com/docs/gitignore)인 `$XDG_CONFIG_HOME/git/ignore`를 확인하세요. 저장소에서 `git check-ignore -v -- mise.local.toml`로 규칙의 출처를 확인합니다.
-- **Ghostty** — `$XDG_CONFIG_HOME/ghostty/config.ghostty`와 [macOS 전용 설정](#ghostty)을 확인한 뒤 `ghostty +show-config`로 적용된 값을 비교하세요.
+- **Ghostty** — `$XDG_CONFIG_HOME/ghostty/config.ghostty`와 [macOS 전용 설정](#ghostty)을 확인한 뒤 `ghostty +show-config`로 적용된 값을 비교하세요. `theme` 줄을 옮길 때는 `~/.config/ghostty/themes/`의 두 파일도 `$XDG_CONFIG_HOME/ghostty/themes/`로 복사하세요. 테마 파일이 없으면 설정 오류가 납니다.
 
 ## 설치 문제 해결
 
