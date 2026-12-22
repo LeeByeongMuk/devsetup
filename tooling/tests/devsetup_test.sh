@@ -181,25 +181,41 @@ rm "$HOME/.homebrew/brew.env"
 
 echo 'scenario: tools found outside Homebrew are kept unless a person at a terminal asks for another copy'
 tool_home="$TEST_ROOT/tools-home"
-mkdir -p "$tool_home/.local/bin" "$tool_home/.bun/bin" "$TEST_ROOT/brew-prefix/bin" "$TEST_ROOT/brew-prefix/Cellar/uv"
-for path in .local/bin/claude .local/bin/uv .local/bin/mise .bun/bin/bun; do ln -s /usr/bin/true "$tool_home/$path"; done
-ln -s /usr/bin/true "$TEST_ROOT/brew-prefix/bin/eas"
+tool_prefix="$TEST_ROOT/brew-prefix"
+mkdir -p "$tool_home/.local/bin" "$tool_home/.bun/bin" "$tool_home/.kimi-code/bin" "$tool_prefix/bin"
+for path in .local/bin/claude .local/bin/herdr .local/bin/mise .local/bin/uv .bun/bin/bun .kimi-code/bin/kimi; do
+  ln -s /usr/bin/true "$tool_home/$path"
+done
+# Homebrew has the uv formula. For codex only a formula stands in for the cask.
+for tool in uv codex; do
+  mkdir -p "$tool_prefix/Cellar/$tool/1/bin"
+  ln -s /usr/bin/true "$tool_prefix/Cellar/$tool/1/bin/$tool"
+  ln -s "../Cellar/$tool/1/bin/$tool" "$tool_prefix/bin/$tool"
+done
+# npm can own a command in the prefix. Homebrew then installs the package
+# without linking it and fails again on every later run.
+ln -s /usr/bin/true "$tool_prefix/bin/eas"
+mkdir "$tool_prefix/Cellar/eas-cli"
 run_tools() { env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_HOME="$tool_home" "$devsetup" packages "$@"; }
 for action in check install; do
   run_tools "$action" < /dev/null 2> "$TEST_ROOT/error" || fail "packages $action failed with existing tools"
   # Homebrew already has uv, and devsetup itself runs the mise Homebrew installs.
-  has_argument 'brew-skip= bun eas-cli ' && has_argument 'skip= claude-code ' || fail "packages $action did not keep the existing tools"
+  has_argument 'brew-skip= bun eas-cli kimi-code ' && has_argument 'skip= claude-code codex ' || fail "packages $action did not keep the existing tools"
   grep -Fqx 'Existing claude kept: ~/.local/bin/claude' "$TEST_ROOT/error" || fail "packages $action did not name a kept tool"
+  grep -Fqx "Existing eas kept: $tool_prefix/bin/eas (remove it before installing the Homebrew package)" "$TEST_ROOT/error" ||
+    fail "packages $action did not explain a command that blocks the Homebrew link"
 done
+run_tools check optional < /dev/null 2> /dev/null || fail 'packages check optional failed with an existing tool'
+has_argument 'brew-skip= herdr ' || fail 'packages check optional did not keep the existing tool'
 echo 'HOMEBREW_BUNDLE_BREW_SKIP=jq' > "$HOME/.homebrew/brew.env"
 if run_tools install < /dev/null > "$TEST_ROOT/error" 2>&1; then fail 'brew.env dropped existing tools'; fi
-grep -Fq "cannot preserve existing tools; check HOMEBREW_BUNDLE_BREW_SKIP in $HOME/.homebrew/brew.env" "$TEST_ROOT/error" ||
+grep -Fq "cannot preserve existing apps or tools; check HOMEBREW_BUNDLE_BREW_SKIP in $HOME/.homebrew/brew.env" "$TEST_ROOT/error" ||
   fail 'missing tool skip setting location'
 echo 'HOMEBREW_BUNDLE_BREW_SKIP+= jq' > "$HOME/.homebrew/brew.env"
 run_tools install < /dev/null 2> /dev/null || fail 'an appended skip prevented the installation'
 rm "$HOME/.homebrew/brew.env"
 if command -v zsh > /dev/null 2>&1 && zsh -fc 'zmodload zsh/zpty' 2> /dev/null; then
-  # A pseudo-terminal stands in for the person: yes to bun, Return for eas, no to claude.
+  # A pseudo-terminal stands in for the person: yes to bun, Return for kimi, no to claude.
   cat > "$TEST_ROOT/terminal.zsh" <<'ZSH'
 zmodload zsh/zpty || exit 1
 devsetup=$1
@@ -230,14 +246,15 @@ read_until ''
 ZSH
   env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_HOME="$tool_home" zsh -f "$TEST_ROOT/terminal.zsh" "$devsetup" y '' n \
     > "$TEST_ROOT/terminal.out" 2>&1 || fail 'packages install did not ask about each existing tool'
-  grep -Fq 'bun is already installed at ~/.bun/bin/bun. Install the Homebrew package too? [y/N]' "$TEST_ROOT/terminal.out" ||
-    fail 'the prompt did not name the existing tool'
-  has_argument 'brew-skip= eas-cli ' && has_argument 'skip= claude-code ' || fail 'packages install ignored the answers'
+  # The managed shells search the Kimi directory only after Homebrew.
+  for question in 'bun is already installed at ~/.bun/bin/bun and stays first on PATH.' 'kimi is already installed at ~/.kimi-code/bin/kimi.'; do
+    grep -Fq "$question Install the Homebrew package too? [y/N]" "$TEST_ROOT/terminal.out" || fail "the prompt did not say: $question"
+  done
+  has_argument 'brew-skip= eas-cli kimi-code ' && has_argument 'skip= claude-code codex ' || fail 'packages install ignored the answers'
 else
   echo 'skip: terminal prompt scenario (zsh with zpty is not available)'
 fi
-rm "$TEST_ROOT/brew-prefix/bin/eas"
-rmdir "$TEST_ROOT/brew-prefix/bin" "$TEST_ROOT/brew-prefix/Cellar/uv" "$TEST_ROOT/brew-prefix/Cellar"
+rm -r "$tool_prefix/bin" "$tool_prefix/Cellar"
 
 echo 'scenario: unsupported platforms stop before setup even with Homebrew installed'
 platform_bin="$TEST_ROOT/platform-bin"
@@ -1165,14 +1182,25 @@ chmod +x "$home"/test-runtimes/*
 chmod +x "$prefix/bin/brew" "$prefix/bin/mise"
 ln -s "$real_chezmoi" "$prefix/bin/chezmoi"
 # Shell checks may resolve these tools, but must never launch an account client.
-for tool in jq rg git-lfs gh bun eas pipx uv kimi claude codex; do
-  printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' 'exit 1' > "$prefix/bin/$tool"
-  chmod +x "$prefix/bin/$tool"
-done
-# These stand for Homebrew's own installs, not for copies found outside it.
-mkdir -p "$prefix/Cellar" "$prefix/Caskroom"
-(cd "$prefix/Cellar" && mkdir jq ripgrep gh bun eas-cli pipx uv kimi-code)
-(cd "$prefix/Caskroom" && mkdir claude-code codex)
+# Homebrew links each command from the directory of its package.
+while read -r package tool; do
+  mkdir -p "$prefix/$package/1/bin"
+  printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' 'exit 1' > "$prefix/$package/1/bin/$tool"
+  chmod +x "$prefix/$package/1/bin/$tool"
+  ln -s "../$package/1/bin/$tool" "$prefix/bin/$tool"
+done <<'PACKAGES'
+Cellar/jq jq
+Cellar/ripgrep rg
+Cellar/git-lfs git-lfs
+Cellar/gh gh
+Cellar/bun bun
+Cellar/eas-cli eas
+Cellar/pipx pipx
+Cellar/uv uv
+Cellar/kimi-code kimi
+Caskroom/claude-code claude
+Caskroom/codex codex
+PACKAGES
 run_doctor() {
   env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" "$devsetup" doctor
 }
@@ -1191,14 +1219,14 @@ done
 
 echo 'scenario: doctor accepts a tool kept outside Homebrew that every shell finds'
 mkdir -p "$home/.local/bin"
-mv "$prefix/bin/claude" "$home/.local/bin/claude"
-rmdir "$prefix/Caskroom/claude-code"
+rm "$prefix/bin/claude"
+cp "$prefix/Caskroom/claude-code/1/bin/claude" "$home/.local/bin/claude"
 env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" \
   DEVSETUP_TEST_REQUIRED_SKIP=claude-code "$devsetup" doctor --cli-only > "$TEST_ROOT/doctor.out" 2>&1 ||
   fail "doctor rejected a kept tool: $(grep '^error' "$TEST_ROOT/doctor.out" | head -n 3)"
 [[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor ran a kept CLI'
-mv "$home/.local/bin/claude" "$prefix/bin/claude"
-mkdir "$prefix/Caskroom/claude-code"
+rm "$home/.local/bin/claude"
+ln -s ../Caskroom/claude-code/1/bin/claude "$prefix/bin/claude"
 
 echo 'scenario: Bundle receipts cannot hide unlinked CLI commands or a missing local path'
 mkdir "$home/partial-bin"

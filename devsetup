@@ -49,7 +49,8 @@ Checks
 GROUP is base (Brewfile, default), apps (Brewfile.apps) or optional (Brewfile.optional).
 --cli-only skips Brewfile.apps. Home files and runtimes are still managed.
 Existing apps stay in place. For a tool found outside Homebrew, install asks on
-a terminal before adding the Homebrew package and otherwise keeps it.
+a terminal before adding the Homebrew package and otherwise keeps it. A command
+that already occupies Homebrew's bin directory is always kept.
 
 Environment
   DEVSETUP_HOME   Home directory to manage (default: $HOME)
@@ -119,8 +120,7 @@ brewfile_for() {
 
 # Mirror bin/brew's read -r whitespace rules without evaluating brew.env.
 check_bundle_env() {
-  local file="$1" line value kind skip kept what=apps entry name id LC_ALL=C
-  [[ "$group" != base ]] || what=tools
+  local file="$1" line value kind skip kept entry name id LC_ALL=C
   [[ -r "$file" ]] || return 0
   [[ -f "$file" ]] || fail "expected a regular Homebrew config file: $file"
   while read -r line; do
@@ -143,7 +143,7 @@ check_bundle_env() {
         [[ "$entry" == "$kind " ]] || continue
         if [[ " ${!kept-}" == *" $name "* ]]; then
           [[ "$value" == *" $name "* ]] ||
-            fail "cannot preserve existing $what; check ${line%%[+=]*} in $file"
+            fail "cannot preserve existing apps or tools; check ${line%%[+=]*} in $file"
         elif [[ "$action" == check && ( "$value" == *" $name "* || ( "$kind" == mas && "$value" == *" ${id##* } "* ) ) ]]; then
           fail "Bundle skip settings hide packages from this check; review $file"
         fi
@@ -188,13 +188,18 @@ keep_app() {
   [[ "$broken" == 0 ]] || fail "VS Code is missing its code launcher; repair the app before managing extensions"
 }
 
-# Print "kind package command" for each base tool. Brewfile uses literal names
-# (validated by make check). Only map exceptions where the package name is
-# different from the command it provides.
-base_tools() {
+# Print "kind package command" for each command-line tool in a Brewfile. Those
+# files use literal names (validated by make check). Only map exceptions where
+# the package name is different from the command it provides.
+cli_tools() {
   local kind name tool _
   while IFS='"' read -r kind name _ || [[ -n "$kind" ]]; do
-    case "$kind" in 'brew '|'cask ') ;; *) continue ;; esac
+    case "$kind" in
+      'brew ') ;;
+      # Casks in the other Brewfiles are apps.
+      'cask ') [[ "$1" == "$REPO_ROOT/Brewfile" ]] || continue ;;
+      *) continue ;;
+    esac
     case "$name" in
       ripgrep) tool=rg ;;
       eas-cli) tool=eas ;;
@@ -203,35 +208,43 @@ base_tools() {
       *) tool="$name" ;;
     esac
     printf '%s%s %s\n' "$kind" "$name" "$tool"
-  done < "$REPO_ROOT/Brewfile"
+  done < "$1"
 }
 
-# Leave a tool in place when Homebrew has not installed it but the managed
-# shells already find it. Another copy would be shadowed on PATH or would
-# collide with it in the Homebrew prefix.
+# Leave a tool in place when the managed shells already find a copy that
+# Homebrew did not install.
 keep_tools() {
-  local home="${DEVSETUP_HOME:-$HOME}" kind name tool store path shown answer
+  local home="${DEVSETUP_HOME:-$HOME}" kind name tool store path first answer
   while read -r kind name tool <&3; do
     # devsetup runs these itself and relies on the versions Homebrew ships.
     case "$tool" in chezmoi|git|git-lfs|mise) continue ;; esac
+    path="$prefix/bin/$tool"
+    # Homebrew links each command from the directory of its package.
     if [[ "$kind" == brew ]]; then store=Cellar; else store=Caskroom; fi
-    [[ ! -d "$prefix/$store/$name" ]] || continue
-    for path in "$home/.local/bin/$tool" "$home/.bun/bin/$tool" "$home/.kimi-code/bin/$tool" "$prefix/bin/$tool"; do
-      [[ -f "$path" && -x "$path" ]] || continue
-      shown="$path"
-      if [[ "$path" == "$home"/* ]]; then shown="~${path#"$home"}"; fi
+    [[ "$(readlink "$path")" != */"$store/$name"/* ]] || continue
+    if [[ -f "$path" && -x "$path" ]]; then
+      # Homebrew never links over another file, so there is no choice to offer.
+      echo "Existing $tool kept: $path (remove it before installing the Homebrew package)" >&2
+    else
+      for path in "$home/.local/bin/$tool" "$home/.bun/bin/$tool" "$home/.kimi-code/bin/$tool" ''; do
+        [[ ! -f "$path" || ! -x "$path" ]] || break
+      done
+      [[ -n "$path" ]] || continue
       # Only a person at a terminal can choose. Piped input belongs to apply.
       if [[ "$action" == install && -t 0 && -t 2 ]]; then
-        printf '%s is already installed at %s. Install the Homebrew package too? [y/N] ' "$tool" "$shown" >&2
+        # The managed shells put the Kimi directory after Homebrew.
+        first=' and stays first on PATH'
+        [[ "$path" != "$home/.kimi-code/"* ]] || first=''
+        printf '%s is already installed at ~%s%s. Install the Homebrew package too? [y/N] ' \
+          "$tool" "${path#"$home"}" "$first" >&2
         IFS= read -r answer || answer=''
-        case "$answer" in [yY]|[yY][eE][sS]) break ;; esac
+        case "$answer" in [yY]|[yY][eE][sS]) continue ;; esac
       else
-        echo "Existing $tool kept: $shown" >&2
+        echo "Existing $tool kept: ~${path#"$home"}" >&2
       fi
-      if [[ "$kind" == brew ]]; then kept_brew+="$name "; else kept_cask+="$name "; fi
-      break
-    done
-  done 3< <(base_tools)
+    fi
+    if [[ "$kind" == brew ]]; then kept_brew+="$name "; else kept_cask+="$name "; fi
+  done 3< <(cli_tools "$brewfile")
 }
 
 cmd_packages() {
@@ -250,9 +263,8 @@ cmd_packages() {
   fi
   # Bundle locates editor commands like code on the caller's PATH.
   export PATH="$prefix/bin:$PATH"
-  if [[ "$group" == base ]]; then
-    keep_tools
-  elif [[ "$group" == apps ]]; then
+  keep_tools
+  if [[ "$group" == apps ]]; then
     keep_app slack Slack
     keep_app google-chrome "Google Chrome"
     keep_app chatgpt ChatGPT
@@ -927,7 +939,7 @@ cmd_doctor() {
     bad "Homebrew is not installed; run ./devsetup bootstrap"
   fi
 
-  while read -r _ _ tool; do cli+=("$tool"); done < <(base_tools)
+  while read -r _ _ tool; do cli+=("$tool"); done < <(cli_tools "$REPO_ROOT/Brewfile")
 
   errors="$(mktemp "${TMPDIR:-/tmp}/devsetup-doctor.XXXXXX")"
   for mode in -lic -ic -lc; do
