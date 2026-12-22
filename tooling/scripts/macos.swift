@@ -22,6 +22,16 @@ func defaults(_ args: [String]) throws -> String? {
     return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+// Automatic appearance replaces the style below again at its next switch.
+let automatic = ["NSGlobalDomain", "AppleInterfaceStyleSwitchesAutomatically"]
+if apply, try defaults(["read"] + automatic) == "1" {
+    _ = try defaults(["delete"] + automatic)
+}
+if try defaults(["read"] + automatic) == "1" {
+    differences += 1
+    print("AppleInterfaceStyleSwitchesAutomatically: 1 (expected unset)")
+}
+
 // defaults prints a Boolean as 1 or 0 but only accepts words such as true to write one.
 let settings = [
     ("NSGlobalDomain", "AppleInterfaceStyle", "-string", "Dark", "Dark"),
