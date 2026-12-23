@@ -10,6 +10,82 @@ grep -q '^idiomatic_version_file_enable_tools = \["node", "npm", "pnpm"\]$' "$co
 grep -q '^node = "lts"$' "$config" || fail 'the global Node default is not the LTS line'
 grep -q '^java = "lts"$' "$config" || fail 'the global JDK default is not the LTS line'
 
+# Bash 3.2 accepts cd "". Stop on mktemp failure before arming cleanup.
+scratch="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/devsetup-mise-test.XXXXXX")" || exit 1
+TEST_ROOT="$(cd -P -- "${scratch:?}" && /bin/pwd -P)" || exit 1
+[[ "$TEST_ROOT" -ef "$scratch" && ! "$TEST_ROOT" -ef . ]] || exit 1
+trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
+
+# CI has already installed the real tools in a disposable home. Start an IDE-style
+# login shell with an isolated PATH, no inherited Git credentials and no inherited SDKs.
+if [[ $# -gt 0 ]]; then
+  [[ $# -eq 2 && "$1" == --installed && "$2" == /* && -f "$2/.zprofile" ]] ||
+    fail 'usage: mise_test.sh --installed /path/to/fresh/home'
+  echo 'scenario: install and test a locked project in a login shell and its Git hook'
+  env -i HOME="$2" HOMEBREW_PREFIX="${HOMEBREW_PREFIX:-/opt/homebrew}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 CI=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    /bin/zsh -ls -- "$TEST_ROOT" <<'PROJECT'
+set -euo pipefail
+builtin cd -q -- "$1"
+mkdir src library
+node_version="$(node --version)"
+pnpm_version="$(pnpm --version)"
+echo "$node_version" > .nvmrc
+cat > package.json <<JSON
+{
+  "private": true,
+  "packageManager": "pnpm@$pnpm_version",
+  "dependencies": {"sample-library": "file:library"},
+  "scripts": {"test": "node src/test.cjs"}
+}
+JSON
+# The pins match the installed defaults, so version strings alone cannot prove
+# that mise picked up both project files.
+for dir in . src; do
+  (cd "$dir" && mise ls --current --json) | jq -e --arg root "$1" '
+    .node[0].source.path == ($root + "/.nvmrc") and
+    .pnpm[0].source.path == ($root + "/package.json")' >/dev/null ||
+    { echo "Missing project version source in $dir" >&2; exit 1; }
+done
+echo '{"name":"sample-library","version":"1.0.0"}' > library/package.json
+cat > src/test.cjs <<'JS'
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+assert.equal(require('sample-library/package.json').version, '1.0.0')
+assert.equal(process.version, fs.readFileSync('.nvmrc', 'utf8').trim())
+assert.equal(fs.realpathSync(process.execPath), fs.realpathSync(process.env.EXPECTED_NODE))
+JS
+EXPECTED_NODE="$(mise which node)"
+export EXPECTED_NODE
+# pnpm 12 resolves its own pin when writing a lockfile with an empty cache.
+# Only this preparation step needs registry metadata. Keep the install offline.
+pnpm install --lockfile-only --ignore-scripts
+pnpm install --offline --frozen-lockfile --ignore-scripts
+pnpm test
+
+git init --quiet --template=
+mkdir -p .git/hooks
+printf '%s\n' '#!/bin/sh' 'exec pnpm test' > .git/hooks/pre-commit
+chmod +x .git/hooks/pre-commit
+cd src
+[[ "$(node --version)" == "$node_version" && "$(pnpm --version)" == "$pnpm_version" ]] ||
+  { echo 'Wrong Node or pnpm version in the project subdirectory' >&2; exit 1; }
+git hook run pre-commit
+
+echo 'scenario: compile Java 17 source and run it with the selected JDK'
+cat > Probe.java <<'JAVA'
+class Probe {
+  public static void main(String[] args) { System.out.print(System.getProperty("java.home")); }
+}
+JAVA
+javac --release 17 Probe.java
+[[ "$(java Probe)/bin/javac" -ef "$(mise which javac)" ]] ||
+  { echo 'Project runtime and mise compiler use different JDKs' >&2; exit 1; }
+PROJECT
+  [[ -f "$TEST_ROOT/src/Probe.class" ]] || fail 'login shell exited before running the checks'
+  exit 0
+fi
+
 mise_bin="${MISE_BIN:-}"
 [[ -n "$mise_bin" ]] || mise_bin="$(command -v mise || true)"
 if [[ -z "$mise_bin" ]] || ! command -v jq >/dev/null 2>&1; then
@@ -17,11 +93,6 @@ if [[ -z "$mise_bin" ]] || ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 mise_bin="$(command -v "$mise_bin")" || fail 'MISE_BIN is not executable'
-# Bash 3.2 accepts cd "". Stop on mktemp failure before arming cleanup.
-scratch="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/devsetup-mise-test.XXXXXX")" || exit 1
-TEST_ROOT="$(cd -P -- "${scratch:?}" && /bin/pwd -P)" || exit 1
-[[ "$TEST_ROOT" -ef "$scratch" && ! "$TEST_ROOT" -ef . ]] || exit 1
-trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 
 # A separate home keeps the real tools and settings out of the result, and
 # offline mode keeps mise from fetching version lists.
