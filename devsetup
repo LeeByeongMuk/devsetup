@@ -230,6 +230,9 @@ manage_extensions() {
   local -a args=()
   grep -q '^vscode ' "$brewfile" || return 0
   [[ -n "$code" ]] || fail 'VS Code is missing; cannot manage its extensions'
+  # Even the absolute macOS launcher forwards to a remote CLI on PATH if
+  # called from a remote terminal. Target this Mac for both operations.
+  unset VSCODE_IPC_HOOK_CLI
   installed="$("$code" --list-extensions --show-versions)" || fail 'could not list VS Code extensions'
   # Allow both a plain extension ID and one pinned to an exact version.
   missing="$(awk -F'"' '
