@@ -24,6 +24,7 @@ clean_path='/usr/bin:/bin:/usr/sbin:/sbin'
 nowhere="$TEST_ROOT/no-homebrew"
 export DEVSETUP_TEST_ARGS="$TEST_ROOT/args"
 has_argument() { grep -Fxq -- "$1" "$DEVSETUP_TEST_ARGS"; }
+has_apps_file() { grep -Eq '^--file=.*/Brewfile\.apps$' "$DEVSETUP_TEST_ARGS"; }
 mode_of() { stat -f '%Lp' "$1"; }
 
 echo 'scenario: help lists the commands and an unknown command fails'
@@ -70,6 +71,39 @@ for snapshot_state in "$argument_home/.local/state" "$TEST_ROOT/custom-state"; d
   [[ "$(cat "$argument_home/.zshrc")" == 'later edit' ]] || fail 'restore overwrote a later edit'
 done
 
+# Never drive an editor installed on the Mac running these tests.
+export DEVSETUP_APPS_DIR="$TEST_ROOT/System Applications"
+export DEVSETUP_TEST_EXTENSIONS="$TEST_ROOT/extensions"
+export DEVSETUP_TEST_CODE_LOG="$TEST_ROOT/code.log"
+for app in Slack 'Google Chrome' ChatGPT Claude iTerm Docker 'JetBrains Toolbox' WebStorm 'Visual Studio Code'; do
+  mkdir -p "$DEVSETUP_APPS_DIR/$app.app/Contents"
+  touch "$DEVSETUP_APPS_DIR/$app.app/Contents/Info.plist"
+done
+vscode="$DEVSETUP_APPS_DIR/Visual Studio Code.app"
+launcher="$vscode/Contents/Resources/app/bin/code"
+mkdir -p "${launcher%/*}"
+awk -F'"' '/^vscode / {print $2}' "$REPO_ROOT/Brewfile.apps" > "$TEST_ROOT/wanted"
+cp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS"
+export DEVSETUP_TEST_CASKS="$TEST_ROOT/casks"
+sed '/^vscode /d' "$REPO_ROOT/Brewfile.apps" > "$DEVSETUP_TEST_CASKS"
+cat > "$launcher" <<'STUB'
+#!/bin/sh
+set -eu
+echo "$*" >> "$DEVSETUP_TEST_CODE_LOG"
+if [ "$1" = --list-extensions ]; then
+  [ "$2" = --show-versions ] || exit 1
+  [ -z "${DEVSETUP_TEST_LIST_FAIL:-}" ] || exit 1
+  sed 's/$/@1.0.0/' "$DEVSETUP_TEST_EXTENSIONS"
+  exit 0
+fi
+[ -z "${DEVSETUP_TEST_EXTENSION_FAIL:-}" ] || exit 1
+while [ "$#" -gt 0 ]; do
+  [ "$1" = --install-extension ] || exit 1
+  echo "$2" >> "$DEVSETUP_TEST_EXTENSIONS"
+  shift 2
+done
+STUB
+chmod +x "$launcher"
 stub_brew="$TEST_ROOT/stub-brew"
 cat > "$stub_brew" <<'STUB'
 #!/bin/sh
@@ -80,6 +114,16 @@ printf '%s\n' "bin=${PATH%%:*}" >> "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "path=$PATH" >> "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "skip=${HOMEBREW_BUNDLE_CASK_SKIP:-}" >> "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "brew-skip=${HOMEBREW_BUNDLE_BREW_SKIP:-}" >> "$DEVSETUP_TEST_ARGS"
+for last do :; done
+if [ "${last##*/}" = Brewfile.apps ]; then
+  file="${last#--file=}"
+  if grep -q '^vscode ' "$file"; then echo 'Bundle could target another editor' >&2; exit 1; fi
+  cmp "$DEVSETUP_TEST_CASKS" "$file" || exit 1
+  if [ "$2" = install ] && [ -n "${DEVSETUP_TEST_PROVISION_CODE:-}" ]; then
+    mv "$DEVSETUP_TEST_PROVISION_CODE" "$DEVSETUP_APPS_DIR/Visual Studio Code.app" || exit 1
+  fi
+  [ -z "${DEVSETUP_TEST_CASK_FAIL:-}" ] || exit 1
+fi
 if [ "$1" = bundle ] && [ "$2" = install ]; then
   [ -z "${HOMEBREW_BUNDLE_INSTALL_CLEANUP+x}${HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+x}" ] || exit 1
 fi
@@ -93,29 +137,68 @@ for value in bundle check --no-upgrade "--file=$REPO_ROOT/Brewfile" auto-update=
   has_argument "$value" || fail "packages check did not pass $value"
 done
 env PATH="$clean_path" BREW="$stub_brew" HOMEBREW_BUNDLE_BREW_SKIP=bun "$devsetup" packages install apps
-for value in bundle install --no-upgrade "--file=$REPO_ROOT/Brewfile.apps" auto-update=unset brew-skip=bun; do
+for value in bundle install --no-upgrade auto-update=unset brew-skip=bun; do
   has_argument "$value" || fail "packages install apps did not pass $value"
 done
+has_apps_file || fail 'packages install apps used the wrong Brewfile'
 grep -Fq "$TEST_ROOT/brew-prefix/bin:$clean_path" "$DEVSETUP_TEST_ARGS" || fail 'Bundle did not get the Homebrew prefix'
 if has_argument check; then fail 'packages install ran a check'; fi
 app_home="$TEST_ROOT/apps-home"
 mkdir -p "$app_home/Applications/WebStorm.app/Contents"
 touch "$app_home/Applications/WebStorm.app/Contents/Info.plist"
-editor="$app_home/Applications/Visual Studio Code.app/Contents"
-mkdir -p "$editor/Resources/app/bin"
-touch "$editor/Info.plist"
-if [[ -f '/Applications/Visual Studio Code.app/Contents/Info.plist' ]]; then
-  editor='/Applications/Visual Studio Code.app/Contents'
-else
-  if env HOME="$app_home" PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages install apps > "$TEST_ROOT/error" 2>&1; then
-    fail 'a broken VS Code bundle could send extensions to another editor'
-  fi
-  grep -Fq 'missing its code launcher' "$TEST_ROOT/error" || fail 'missing code launcher was not explained'
-  ln -s /usr/bin/true "$editor/Resources/app/bin/code"
+mv "$DEVSETUP_APPS_DIR/WebStorm.app" "$TEST_ROOT/saved-webstorm"
+mv "$launcher" "$launcher.saved"
+if env HOME="$app_home" PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages install apps > "$TEST_ROOT/error" 2>&1; then
+  fail 'a broken VS Code bundle could send extensions to another editor'
 fi
+grep -Fq 'missing its code launcher' "$TEST_ROOT/error" || fail 'missing code launcher was not explained'
+mv "$launcher.saved" "$launcher"
+: > "$DEVSETUP_TEST_CODE_LOG"
 env HOME="$app_home" PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check apps
 grep -q '^skip=.* webstorm' "$DEVSETUP_TEST_ARGS" || fail 'did not recognize Toolbox WebStorm'
-has_argument "bin=$editor/Resources/app/bin" || fail 'the installed VS Code launcher was not preferred'
+grep -q '^--list-extensions' "$DEVSETUP_TEST_CODE_LOG" || fail 'the installed VS Code launcher was not used'
+mv "$TEST_ROOT/saved-webstorm" "$DEVSETUP_APPS_DIR/WebStorm.app"
+
+echo 'scenario: only the real VS Code launcher may handle extensions, even on the first install'
+mkdir "$TEST_ROOT/other-editors"
+for tool in code cursor codium code-insiders; do
+  printf '%s\n' '#!/bin/sh' 'touch "$DEVSETUP_TEST_CODE_LOG.wrong"' 'exit 1' > "$TEST_ROOT/other-editors/$tool"
+  chmod +x "$TEST_ROOT/other-editors/$tool"
+done
+run_apps() { env PATH="$TEST_ROOT/other-editors:$clean_path" BREW="$stub_brew" "$devsetup" packages "$1" apps; }
+if DEVSETUP_APPS_DIR=. run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'accepted a relative app directory'; fi
+mv "$vscode" "$TEST_ROOT/new-editor"
+: > "$DEVSETUP_TEST_CODE_LOG"
+: > "$DEVSETUP_TEST_EXTENSIONS"
+if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'check accepted an absent editor'; fi
+if DEVSETUP_TEST_CASK_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'missing editor was ignored'; fi
+[[ ! -s "$DEVSETUP_TEST_CODE_LOG" ]] || fail 'looked up extensions before VS Code was available'
+DEVSETUP_TEST_PROVISION_CODE="$TEST_ROOT/new-editor" run_apps install || fail 'new VS Code was not discovered'
+cmp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS" || fail 'new VS Code did not get every extension'
+run_apps install || fail 'repeat installation failed'
+cmp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS" || fail 'repeat install upgraded existing extensions'
+sed '1d' "$TEST_ROOT/wanted" > "$DEVSETUP_TEST_EXTENSIONS"
+if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'missing extension was ignored'; fi
+grep -Fq "$(head -1 "$TEST_ROOT/wanted")" "$TEST_ROOT/error" || fail 'check did not name the missing extension'
+if DEVSETUP_TEST_EXTENSION_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'extension failure was lost'; fi
+if DEVSETUP_TEST_CASK_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'an unrelated cask failure was lost'; fi
+run_apps check || fail 'a cask failure prevented a safe extension install'
+if DEVSETUP_TEST_LIST_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'failed extension query was ignored'; fi
+[[ ! -e "$DEVSETUP_TEST_CODE_LOG.wrong" ]] || fail 'an unrelated editor was used'
+cp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS"
+
+echo 'scenario: an app must exist even when Bundle reports a successful check'
+custom_apps="$TEST_ROOT/custom apps"
+receipt="$TEST_ROOT/brew-prefix/Caskroom/slack/.metadata"
+mkdir -p "$custom_apps" "$receipt"
+mv "$DEVSETUP_APPS_DIR/Slack.app" "$custom_apps/"
+if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'a receipt hid a missing app'; fi
+grep -Fq 'Slack.app' "$TEST_ROOT/error" || fail 'check did not identify the missing app'
+printf '{"explicit":{"appdir":"%s"},"env":{"appdir":"/unused"}}\n' "$custom_apps" > "$receipt/config.json"
+run_apps check || fail 'the explicit Homebrew app directory was ignored'
+printf '{"env":{"appdir":"%s"}}\n' "$custom_apps" > "$receipt/config.json"
+run_apps check || fail 'the Homebrew app directory from the environment was ignored'
+mv "$custom_apps/Slack.app" "$DEVSETUP_APPS_DIR/"
 env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check optional 2> /dev/null
 has_argument "--file=$REPO_ROOT/Brewfile.optional" || fail 'optional group selected the wrong file'
 : > "$DEVSETUP_TEST_ARGS"
@@ -1232,6 +1315,10 @@ run_doctor() {
   env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" "$devsetup" doctor
 }
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor failed on an applied home: $(grep '^error' "$TEST_ROOT/doctor.out" | head -n 3)"
+mv "$DEVSETUP_APPS_DIR/Slack.app" "$TEST_ROOT/saved-slack"
+if run_doctor > "$TEST_ROOT/missing.out" 2>&1; then fail 'doctor accepted a missing Slack.app'; fi
+grep -Fq 'required apps and extensions are missing' "$TEST_ROOT/missing.out" || fail 'doctor missed the failing group'
+mv "$TEST_ROOT/saved-slack" "$DEVSETUP_APPS_DIR/Slack.app"
 [[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor ran a CLI while checking PATH'
 shell_labels=('login shell' 'non-login interactive shell' 'non-interactive login shell')
 for label in "${shell_labels[@]}"; do
@@ -1306,7 +1393,7 @@ in_install_home() {
 DEVSETUP_TEST_LOCKS="$install_home/.local/state" MISE_DATA_DIR="$TEST_ROOT/caller-only-data" XDG_CONFIG_HOME="$TEST_ROOT/caller-only-config" \
   GIT_CONFIG_GLOBAL="$TEST_ROOT/caller-only-gitconfig" in_install_home install < /dev/null > "$TEST_ROOT/install.out"
 has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the base package group'
-has_argument "--file=$REPO_ROOT/Brewfile.apps" || fail 'install missed required apps'
+has_apps_file || fail 'install missed required apps'
 if has_argument "--file=$REPO_ROOT/Brewfile.optional"; then fail 'install included optional apps'; fi
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'full install did not complete doctor'
 [[ -f "$install_home/lfs-installed" ]] || fail 'missed Git LFS setup in the target home'
@@ -1314,7 +1401,7 @@ grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'full ins
 grep -Fqx 'ok: required apps and extensions are installed' "$TEST_ROOT/install.out" || fail 'doctor missed required apps'
 : > "$DEVSETUP_TEST_ARGS"
 in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out"
-if has_argument "--file=$REPO_ROOT/Brewfile.apps" || grep -q 'required apps and extensions' "$TEST_ROOT/install.out"; then
+if has_apps_file || grep -q 'required apps and extensions' "$TEST_ROOT/install.out"; then
   fail '--cli-only included the apps group'
 fi
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'CLI-only install did not complete doctor'
@@ -1343,7 +1430,7 @@ grep -Fqx 'error: required apps and extensions are missing; run ./devsetup packa
 mv "$install_home/test-runtimes/node" "$install_home/hidden-node"
 : > "$DEVSETUP_TEST_ARGS"
 if in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without the runtimes'; fi
-has_argument "--file=$REPO_ROOT/Brewfile.apps" || fail 'failed runtimes held back the apps'
+has_apps_file || fail 'failed runtimes held back the apps'
 grep -Fq 'brew upgrade mise' "$TEST_ROOT/install.out" || fail 'install did not explain the failed runtimes'
 grep -Fq 'error: login shell could not run the mise-managed node' "$TEST_ROOT/install.out" || fail 'doctor did not follow the failed runtimes'
 mv "$install_home/hidden-node" "$install_home/test-runtimes/node"
