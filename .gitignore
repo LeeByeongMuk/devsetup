@@ -4,8 +4,35 @@
 
 # Local agent state can hold machine paths and permissions.
 .claude/
+.claude.json
 .codex/
 .gemini/
+.kimi/
+.kimi-code/
+/home/*dot_kimi/
+/home/*dot_kimi-code/
+
+# Account state and device identifiers, including common chezmoi exports.
+**/.config/gh/hosts.yml
+**/.docker/config.json
+/home/*dot_claude.json
+/home/*dot_claude.json.tmpl
+/home/*dot_config/gh/hosts.yml
+/home/*dot_config/gh/private_hosts.yml
+/home/*dot_config/gh/hosts.yml.tmpl
+/home/*dot_config/gh/private_hosts.yml.tmpl
+/home/*dot_config/*_gh/hosts.yml
+/home/*dot_config/*_gh/private_hosts.yml
+/home/*dot_config/*_gh/hosts.yml.tmpl
+/home/*dot_config/*_gh/private_hosts.yml.tmpl
+/home/*dot_docker/config.json
+/home/*dot_docker/private_config.json
+/home/*dot_docker/config.json.tmpl
+/home/*dot_docker/private_config.json.tmpl
+/home/*dot_vscode/argv.json
+/home/*dot_vscode/private_argv.json
+/home/*dot_vscode/argv.json.tmpl
+/home/*dot_vscode/private_argv.json.tmpl
 
 # Environment files, credentials and private keys belong on the machine.
 .env

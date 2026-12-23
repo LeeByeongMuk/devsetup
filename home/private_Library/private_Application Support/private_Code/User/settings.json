@@ -1,0 +1,9 @@
+{
+    "editor.fontFamily": "'JetBrains Mono', monospace",
+    "terminal.integrated.fontFamily": "JetBrains Mono",
+    "files.autoSave": "afterDelay",
+    "editor.minimap.enabled": false,
+    "workbench.iconTheme": "vscode-icons",
+    "window.commandCenter": true,
+    "workbench.activityBar.location": "top"
+}

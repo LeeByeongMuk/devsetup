@@ -1,6 +1,11 @@
-# Same palette as Herdr's default theme.
-theme = Atom One Dark
-font-size = 15
+theme = light:Herdr Paper,dark:Herdr Graphite
+font-family = JetBrains Mono
+font-size = 14
 window-padding-x = 8
 window-padding-y = 8
 minimum-contrast = 1
+
+# Send Shift+Enter distinctly to terminal apps that support modified keys.
+keybind = shift+enter=csi:13;2u
+# Keep native paste for text and image-aware terminal apps.
+keybind = cmd+v=paste_from_clipboard

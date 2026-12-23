@@ -34,20 +34,27 @@ start_zsh() {
 path_lines() { sed -n 's/^PATH=//p' <<< "$1" | tr ':' '\n'; }
 count_in_path() { path_lines "$1" | grep -c -x -F -- "$2" || true; }
 position_in_path() { path_lines "$1" | grep -n -x -F -- "$2" | cut -d: -f1; }
-report='print -r -- "PATH=$PATH"; print -r -- "brew=${commands[brew]-} tmux=${commands[tmux]-} mise=${MISE_SHELL-} bun=${BUN_INSTALL-}:${BUN_COMPLETION-} rc=${LOCAL_RC-} profile=${LOCAL_PROFILE-}"'
+report='print -r -- "PATH=$PATH"; print -r -- "brew=${commands[brew]-} gh=${commands[gh]-} mise=${MISE_SHELL-} bun=${BUN_INSTALL-}:${BUN_COMPLETION-} rc=${LOCAL_RC-} profile=${LOCAL_PROFILE-}"'
 
 echo 'scenario: login and non-login shells find Homebrew tools and set PATH once'
 new_home full
 stub "$prefix/bin/brew" "[ \"\$1\" = shellenv ] || exit 64
 echo 'export HOMEBREW_PREFIX=\"$prefix\";'
 echo 'export PATH=\"$prefix/bin:$prefix/sbin\${PATH+:\$PATH}\";'"
-stub "$prefix/bin/tmux" 'exit 0'
+stub "$prefix/bin/gh" 'exit 0'
 stub "$prefix/bin/mise" "echo \"\$*\" >> \"$TEST_ROOT/full/mise.log\"
 case \"\$*\" in
   'activate zsh --shims') echo 'export PATH=\"\$HOME/.local/share/mise/shims:\$PATH\"' ;;
   'activate zsh') echo 'export MISE_SHELL=zsh' ;;
 esac"
-mkdir -p "$home/.local/bin" "$home/.bun/bin"
+toolbox="$home/Library/Application Support/JetBrains/Toolbox/scripts"
+mkdir -p "$home/.local/bin" "$home/.bun/bin" "$home/.kimi-code/bin" "$toolbox"
+for flags in -lic -ic -lc; do
+  output="$(start_zsh "$flags" "$report")"
+  for dir in "$home/.local/bin" "$home/.bun/bin" "$home/.kimi-code/bin" "$toolbox"; do
+    [[ "$(count_in_path "$output" "$dir")" == 1 ]] || fail "zsh $flags should add $dir once"
+  done
+done
 printf '%s\n' 'export BUN_COMPLETION=loaded' > "$home/.bun/_bun"
 printf '%s\n' 'export LOCAL_RC=read' > "$home/.zshrc.local"
 printf '%s\n' 'export LOCAL_PROFILE=read' > "$home/.zprofile.local"
@@ -55,10 +62,14 @@ for flags in -lic -ic; do
   : > "$TEST_ROOT/full/mise.log"
   output="$(start_zsh "$flags" "$report")" || fail "zsh $flags did not start"
   [[ ! -s "$TEST_ROOT/stderr" ]] || fail "zsh $flags wrote errors: $(head -n 3 "$TEST_ROOT/stderr")"
-  grep -q "brew=$prefix/bin/brew tmux=$prefix/bin/tmux " <<< "$output" || fail "zsh $flags does not find brew and tmux"
+  grep -q "brew=$prefix/bin/brew gh=$prefix/bin/gh " <<< "$output" || fail "zsh $flags does not find brew and gh"
   grep -q ' mise=zsh ' <<< "$output" || fail "zsh $flags did not activate mise"
   grep -q " bun=$home/.bun:loaded " <<< "$output" || fail "zsh $flags did not set up Bun and its completion"
   grep -q ' rc=read ' <<< "$output" || fail "zsh $flags did not read ~/.zshrc.local"
+  for keymap in emacs viins; do
+    grep -Fxq '"^[[13;2u" accept-line' <<< "$(start_zsh "$flags" "bindkey -M $keymap '^[[13;2u'")" ||
+      fail "Shift+Enter from Ghostty is not Enter in the $keymap keymap of zsh $flags"
+  done
   [[ "$(count_in_path "$output" "$home/.local/bin")" == 1 ]] || fail "zsh $flags does not have ~/.local/bin on PATH once"
   [[ -z "$(path_lines "$output" | sort | uniq -d)" ]] || fail "zsh $flags repeats a PATH entry"
   bun_at="$(position_in_path "$output" "$home/.bun/bin")"

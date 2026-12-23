@@ -1,5 +1,15 @@
 [
     {
+        "key": "ctrl+n",
+        "command": "explorer.newFile",
+        "when": "filesExplorerFocus && !inputFocus"
+    },
+    {
+        "key": "ctrl+shift+n",
+        "command": "explorer.newFolder",
+        "when": "filesExplorerFocus && !inputFocus"
+    },
+    {
         "key": "shift+enter",
         "command": "workbench.action.terminal.sendSequence",
         "args": {

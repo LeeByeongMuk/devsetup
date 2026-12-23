@@ -15,6 +15,7 @@ bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
 unset BASH_ENV CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER ZDOTDIR
+unset HOMEBREW_BUNDLE_BREW_SKIP HOMEBREW_BUNDLE_CASK_SKIP HOMEBREW_BUNDLE_MAS_SKIP BUN_INSTALL
 for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
 export HOME="$TEST_ROOT/caller-home"
 mkdir "$HOME"
@@ -23,12 +24,14 @@ clean_path='/usr/bin:/bin:/usr/sbin:/sbin'
 nowhere="$TEST_ROOT/no-homebrew"
 export DEVSETUP_TEST_ARGS="$TEST_ROOT/args"
 has_argument() { grep -Fxq -- "$1" "$DEVSETUP_TEST_ARGS"; }
+has_apps_file() { grep -Eq '^--file=.*/Brewfile\.apps$' "$DEVSETUP_TEST_ARGS"; }
 mode_of() { stat -f '%Lp' "$1"; }
 
 echo 'scenario: help lists the commands and an unknown command fails'
 # Output is captured before it is searched: a reader that stops early would
 # otherwise fail the writer under pipefail.
 output="$("$devsetup" help)"
+grep -Fq 'home/dot_config/mise/config.toml' <<< "$output" || fail 'help does not show the runtime version file'
 grep -q 'packages check' <<< "$output" || fail 'help does not list packages check'
 output="$("$devsetup")"
 grep -q '^Usage:' <<< "$output" || fail 'running without a command did not print the usage'
@@ -37,6 +40,14 @@ if "$devsetup" frobnicate > /dev/null 2>&1; then fail 'an unknown command was ac
 echo 'scenario: unsupported apply arguments are rejected before opening the home or state'
 argument_home="$TEST_ROOT/argument-home"
 mkdir "$argument_home"
+# defaults ignores HOME, so redirecting both variables is still another home.
+for caller_home in "$HOME" "$argument_home"; do
+  if HOME="$caller_home" DEVSETUP_HOME="$argument_home" "$devsetup" macos check > /dev/null 2> "$TEST_ROOT/error"; then
+    fail 'macos accepted another home'
+  fi
+  grep -Fq "macos only supports the current user's home" "$TEST_ROOT/error" || fail 'macos did not stop at the home check'
+done
+if "$devsetup" macos invalid > /dev/null 2>&1; then fail 'macos accepted an unsupported operation'; fi
 if env DEVSETUP_HOME="$argument_home" XDG_STATE_HOME="$TEST_ROOT/argument-state" CHEZMOI_BIN=/usr/bin/true \
     "$devsetup" apply --dry-run > /dev/null 2> "$TEST_ROOT/error"; then
   fail 'apply ignored --dry-run'
@@ -44,13 +55,24 @@ fi
 grep -Fq './devsetup diff' "$TEST_ROOT/error" || fail 'apply did not explain how to preview'
 [[ -z "$(ls -A "$argument_home")" && ! -e "$TEST_ROOT/argument-state" ]] || fail 'invalid apply arguments caused writes'
 
+echo 'scenario: defaults accepts each preference that macos apply writes'
+# Write to a scratch file: the real domains belong to the person running this.
+preferences="$TEST_ROOT/macos-preferences.plist"
+written=0
+while IFS='"' read -r _ _ _ key _ type _ value _ expected _; do
+  /usr/bin/defaults write "$preferences" "$key" "$type" "$value" > /dev/null 2>&1 || fail "defaults rejected $type $value for $key"
+  [[ "$(/usr/bin/defaults read "$preferences" "$key")" == "$expected" ]] || fail "$key does not read back as $expected"
+  written=$((written + 1))
+done < <(grep -E '^ +\("[^"]+", "[^"]+", "-[a-z]+", "[^"]+", "[^"]+"\),$' "$REPO_ROOT/tooling/scripts/macos.swift")
+[[ "$written" -eq 4 ]] || fail 'expected four preferences in macos.swift'
+
 echo 'scenario: a first-Mac snapshot reports the originals for manual recovery'
 for snapshot_state in "$argument_home/.local/state" "$TEST_ROOT/custom-state"; do
   snapshot_name="before-apply.20000101-010203.${snapshot_state##*/}"
   snapshot_dir="$snapshot_state/devsetup/backups/$snapshot_name"
   mkdir -p "$snapshot_dir/files"
   echo 'before apply' > "$snapshot_dir/files/.zshrc"
-  printf '%s\n' '.tmux.conf' > "$snapshot_dir/initially-absent.txt"
+  printf '%s\n' '.zprofile' > "$snapshot_dir/initially-absent.txt"
   echo 'later edit' > "$argument_home/.zshrc"
   if env DEVSETUP_HOME="$argument_home" XDG_STATE_HOME="$snapshot_state" \
       "$devsetup" restore "$snapshot_name" > /dev/null 2> "$TEST_ROOT/error"; then
@@ -60,6 +82,39 @@ for snapshot_state in "$argument_home/.local/state" "$TEST_ROOT/custom-state"; d
   [[ "$(cat "$argument_home/.zshrc")" == 'later edit' ]] || fail 'restore overwrote a later edit'
 done
 
+# Never drive an editor installed on the Mac running these tests.
+export DEVSETUP_APPS_DIR="$TEST_ROOT/System Applications"
+export DEVSETUP_TEST_EXTENSIONS="$TEST_ROOT/extensions"
+export DEVSETUP_TEST_CODE_LOG="$TEST_ROOT/code.log"
+for app in Slack 'Google Chrome' ChatGPT Claude iTerm Docker 'JetBrains Toolbox' WebStorm 'Visual Studio Code'; do
+  mkdir -p "$DEVSETUP_APPS_DIR/$app.app/Contents"
+  touch "$DEVSETUP_APPS_DIR/$app.app/Contents/Info.plist"
+done
+vscode="$DEVSETUP_APPS_DIR/Visual Studio Code.app"
+launcher="$vscode/Contents/Resources/app/bin/code"
+mkdir -p "${launcher%/*}"
+awk -F'"' '/^vscode / {print $2}' "$REPO_ROOT/Brewfile.apps" > "$TEST_ROOT/wanted"
+cp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS"
+export DEVSETUP_TEST_CASKS="$TEST_ROOT/casks"
+sed '/^vscode /d' "$REPO_ROOT/Brewfile.apps" > "$DEVSETUP_TEST_CASKS"
+cat > "$launcher" <<'STUB'
+#!/bin/sh
+set -eu
+echo "$*" >> "$DEVSETUP_TEST_CODE_LOG"
+if [ "$1" = --list-extensions ]; then
+  [ "$2" = --show-versions ] || exit 1
+  [ -z "${DEVSETUP_TEST_LIST_FAIL:-}" ] || exit 1
+  sed 's/$/@1.0.0/' "$DEVSETUP_TEST_EXTENSIONS"
+  exit 0
+fi
+[ -z "${DEVSETUP_TEST_EXTENSION_FAIL:-}" ] || exit 1
+while [ "$#" -gt 0 ]; do
+  [ "$1" = --install-extension ] || exit 1
+  echo "$2" >> "$DEVSETUP_TEST_EXTENSIONS"
+  shift 2
+done
+STUB
+chmod +x "$launcher"
 stub_brew="$TEST_ROOT/stub-brew"
 cat > "$stub_brew" <<'STUB'
 #!/bin/sh
@@ -67,6 +122,19 @@ if [ "$1" = --prefix ]; then echo "${0%/*}/brew-prefix"; exit 0; fi
 printf '%s\n' "$@" > "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "auto-update=${HOMEBREW_NO_AUTO_UPDATE-unset}" >> "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "bin=${PATH%%:*}" >> "$DEVSETUP_TEST_ARGS"
+printf '%s\n' "path=$PATH" >> "$DEVSETUP_TEST_ARGS"
+printf '%s\n' "skip=${HOMEBREW_BUNDLE_CASK_SKIP:-}" >> "$DEVSETUP_TEST_ARGS"
+printf '%s\n' "brew-skip=${HOMEBREW_BUNDLE_BREW_SKIP:-}" >> "$DEVSETUP_TEST_ARGS"
+for last do :; done
+if [ "${last##*/}" = Brewfile.apps ]; then
+  file="${last#--file=}"
+  if grep -q '^vscode ' "$file"; then echo 'Bundle could target another editor' >&2; exit 1; fi
+  cmp "$DEVSETUP_TEST_CASKS" "$file" || exit 1
+  if [ "$2" = install ] && [ -n "${DEVSETUP_TEST_PROVISION_CODE:-}" ]; then
+    mv "$DEVSETUP_TEST_PROVISION_CODE" "$DEVSETUP_APPS_DIR/Visual Studio Code.app" || exit 1
+  fi
+  [ -z "${DEVSETUP_TEST_CASK_FAIL:-}" ] || exit 1
+fi
 if [ "$1" = bundle ] && [ "$2" = install ]; then
   [ -z "${HOMEBREW_BUNDLE_INSTALL_CLEANUP+x}${HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+x}" ] || exit 1
 fi
@@ -75,15 +143,75 @@ STUB
 chmod +x "$stub_brew"
 
 echo 'scenario: package commands select the Brewfile and pass --no-upgrade; check disables auto-update'
-env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check
-for value in bundle check --no-upgrade "--file=$REPO_ROOT/Brewfile" auto-update=1; do
+env PATH="$clean_path" BREW="$stub_brew" HOMEBREW_BUNDLE_BREW_SKIP=bun HOMEBREW_BUNDLE_CASK_SKIP=codex "$devsetup" packages check
+for value in bundle check --no-upgrade "--file=$REPO_ROOT/Brewfile" auto-update=1 skip= brew-skip=; do
   has_argument "$value" || fail "packages check did not pass $value"
 done
-env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages install apps
-for value in bundle install --no-upgrade "--file=$REPO_ROOT/Brewfile.apps" auto-update=unset "bin=$TEST_ROOT/brew-prefix/bin"; do
+env PATH="$clean_path" BREW="$stub_brew" HOMEBREW_BUNDLE_BREW_SKIP=bun "$devsetup" packages install apps
+for value in bundle install --no-upgrade auto-update=unset brew-skip=bun; do
   has_argument "$value" || fail "packages install apps did not pass $value"
 done
+has_apps_file || fail 'packages install apps used the wrong Brewfile'
+grep -Fq "$TEST_ROOT/brew-prefix/bin:$clean_path" "$DEVSETUP_TEST_ARGS" || fail 'Bundle did not get the Homebrew prefix'
 if has_argument check; then fail 'packages install ran a check'; fi
+app_home="$TEST_ROOT/apps-home"
+mkdir -p "$app_home/Applications/WebStorm.app/Contents"
+touch "$app_home/Applications/WebStorm.app/Contents/Info.plist"
+mv "$DEVSETUP_APPS_DIR/WebStorm.app" "$TEST_ROOT/saved-webstorm"
+mv "$launcher" "$launcher.saved"
+if env HOME="$app_home" PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages install apps > "$TEST_ROOT/error" 2>&1; then
+  fail 'a broken VS Code bundle could send extensions to another editor'
+fi
+grep -Fq 'missing its code launcher' "$TEST_ROOT/error" || fail 'missing code launcher was not explained'
+mv "$launcher.saved" "$launcher"
+: > "$DEVSETUP_TEST_CODE_LOG"
+env HOME="$app_home" PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check apps
+grep -q '^skip=.* webstorm' "$DEVSETUP_TEST_ARGS" || fail 'did not recognize Toolbox WebStorm'
+grep -q '^--list-extensions' "$DEVSETUP_TEST_CODE_LOG" || fail 'the installed VS Code launcher was not used'
+mv "$TEST_ROOT/saved-webstorm" "$DEVSETUP_APPS_DIR/WebStorm.app"
+
+echo 'scenario: only the real VS Code launcher may handle extensions, even on the first install'
+mkdir "$TEST_ROOT/other-editors"
+for tool in code cursor codium code-insiders; do
+  printf '%s\n' '#!/bin/sh' 'touch "$DEVSETUP_TEST_CODE_LOG.wrong"' 'exit 1' > "$TEST_ROOT/other-editors/$tool"
+  chmod +x "$TEST_ROOT/other-editors/$tool"
+done
+run_apps() { env PATH="$TEST_ROOT/other-editors:$clean_path" BREW="$stub_brew" "$devsetup" packages "$1" apps; }
+if DEVSETUP_APPS_DIR=. run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'accepted a relative app directory'; fi
+mv "$vscode" "$TEST_ROOT/new-editor"
+: > "$DEVSETUP_TEST_CODE_LOG"
+: > "$DEVSETUP_TEST_EXTENSIONS"
+if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'check accepted an absent editor'; fi
+if DEVSETUP_TEST_CASK_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'missing editor was ignored'; fi
+[[ ! -s "$DEVSETUP_TEST_CODE_LOG" ]] || fail 'looked up extensions before VS Code was available'
+DEVSETUP_TEST_PROVISION_CODE="$TEST_ROOT/new-editor" run_apps install || fail 'new VS Code was not discovered'
+cmp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS" || fail 'new VS Code did not get every extension'
+run_apps install || fail 'repeat installation failed'
+cmp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS" || fail 'repeat install upgraded existing extensions'
+sed '1d' "$TEST_ROOT/wanted" > "$DEVSETUP_TEST_EXTENSIONS"
+if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'missing extension was ignored'; fi
+grep -Fq "$(head -1 "$TEST_ROOT/wanted")" "$TEST_ROOT/error" || fail 'check did not name the missing extension'
+if DEVSETUP_TEST_EXTENSION_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'extension failure was lost'; fi
+if DEVSETUP_TEST_CASK_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'an unrelated cask failure was lost'; fi
+run_apps check || fail 'a cask failure prevented a safe extension install'
+if DEVSETUP_TEST_LIST_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'failed extension query was ignored'; fi
+[[ ! -e "$DEVSETUP_TEST_CODE_LOG.wrong" ]] || fail 'an unrelated editor was used'
+cp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS"
+
+echo 'scenario: an app must exist even when Bundle reports a successful check'
+custom_apps="$TEST_ROOT/custom apps"
+receipt="$TEST_ROOT/brew-prefix/Caskroom/slack/.metadata"
+mkdir -p "$custom_apps" "$receipt"
+mv "$DEVSETUP_APPS_DIR/Slack.app" "$custom_apps/"
+if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'a receipt hid a missing app'; fi
+grep -Fq 'Slack.app' "$TEST_ROOT/error" || fail 'check did not identify the missing app'
+printf '{"explicit":{"appdir":"%s"},"env":{"appdir":"/unused"}}\n' "$custom_apps" > "$receipt/config.json"
+run_apps check || fail 'the explicit Homebrew app directory was ignored'
+printf '{"env":{"appdir":"%s"}}\n' "$custom_apps" > "$receipt/config.json"
+run_apps check || fail 'the Homebrew app directory from the environment was ignored'
+mv "$custom_apps/Slack.app" "$DEVSETUP_APPS_DIR/"
+env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check optional 2> /dev/null
+has_argument "--file=$REPO_ROOT/Brewfile.optional" || fail 'optional group selected the wrong file'
 : > "$DEVSETUP_TEST_ARGS"
 if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages upgrade > /dev/null 2>&1; then fail 'an unknown package action was accepted'; fi
 if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check games > /dev/null 2>&1; then fail 'an unknown package group was accepted'; fi
@@ -95,7 +223,7 @@ fi
 grep -q 'devsetup bootstrap' "$TEST_ROOT/error" || fail 'a missing Homebrew does not point to bootstrap'
 
 echo 'scenario: installing one package group cannot clean up the rest of the Mac'
-for group in base apps; do
+for group in base apps optional; do
   env BREW="$stub_brew" HOMEBREW_BUNDLE_INSTALL_CLEANUP=1 HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=1 \
     "$devsetup" packages install "$group" || fail "inherited cleanup reached Bundle for $group"
 done
@@ -110,6 +238,10 @@ for config in "$HOME/.homebrew" "$TEST_ROOT/brew-prefix/etc/homebrew" "$TEST_ROO
     [[ ! -s "$DEVSETUP_TEST_ARGS" ]] || fail 'unsafe install reached Bundle'
     echo 'HOMEBREW_BUNDLE_INSTALL_CLEANUP=false' > "$config/brew.env"
     BREW="$stub_brew" "$devsetup" packages install || fail 'rejected disabled cleanup'
+    echo 'HOMEBREW_BUNDLE_BREW_SKIP+=bun' > "$config/brew.env"
+    if BREW="$stub_brew" "$devsetup" packages check > "$TEST_ROOT/error" 2>&1; then fail 'brew.env hid missing tools'; fi
+    grep -Fq "$config/brew.env" "$TEST_ROOT/error" || fail 'missing skip setting location'
+    BREW="$stub_brew" "$devsetup" packages check apps || fail 'an unrelated skip prevented an app check'
   )
   rm "$config/brew.env"
 done
@@ -121,6 +253,18 @@ echo 'HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=1' > "$user_env"
 if BREW="$stub_brew" "$devsetup" packages install > "$TEST_ROOT/error" 2>&1; then fail 'ignored a redirected brew.env'; fi
 grep -Fq "$user_env" "$TEST_ROOT/error" || fail 'missing redirected cleanup setting location'
 XDG_CONFIG_HOME="$TEST_ROOT/other" BREW="$stub_brew" "$devsetup" packages install || fail 'XDG_CONFIG_HOME lost precedence'
+echo 'HOMEBREW_BUNDLE_CASK_SKIP=slack' > "$user_env"
+for action in check install; do
+  if HOME="$app_home" BREW="$stub_brew" "$devsetup" packages "$action" apps > "$TEST_ROOT/error" 2>&1; then
+    fail "brew.env dropped existing apps during $action"
+  fi
+  grep -Fq "$user_env" "$TEST_ROOT/error" || fail 'missing redirected skip setting location'
+done
+echo 'HOMEBREW_BUNDLE_MAS_SKIP=KakaoTalk' > "$user_env"
+if BREW="$stub_brew" "$devsetup" packages check optional >/dev/null 2>&1; then fail 'brew.env hid an App Store app'; fi
+echo 'HOMEBREW_BUNDLE_CASK_SKIP=co' >> "$prefix_env"
+echo 'HOMEBREW_BUNDLE_CASK_SKIP+=dex' > "$user_env"
+if BREW="$stub_brew" "$devsetup" packages check >/dev/null 2>&1; then fail 'brew.env hid a missing CLI cask'; fi
 rm "$prefix_env" "$user_env"
 
 for setting in 'false\r\n' '0\nHOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+=0\n'; do
@@ -128,6 +272,103 @@ for setting in 'false\r\n' '0\nHOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+=0\n'; do
   if BREW="$stub_brew" "$devsetup" packages install >/dev/null 2>&1; then fail 'accepted ambiguous cleanup value'; fi
 done
 rm "$HOME/.homebrew/brew.env"
+
+echo 'scenario: tools found outside Homebrew are kept unless a person at a terminal asks for another copy'
+tool_home="$TEST_ROOT/tools-home"
+tool_prefix="$TEST_ROOT/brew-prefix"
+mkdir -p "$tool_home/.local/bin" "$tool_home/.bun/bin" "$tool_home/.kimi-code/bin" "$tool_prefix/bin"
+for path in .local/bin/claude .local/bin/herdr .local/bin/mise .local/bin/uv .bun/bin/bun .kimi-code/bin/kimi; do
+  ln -s /usr/bin/true "$tool_home/$path"
+done
+# Homebrew has the uv formula. For codex only a formula stands in for the cask.
+for tool in uv codex; do
+  mkdir -p "$tool_prefix/Cellar/$tool/1/bin"
+  ln -s /usr/bin/true "$tool_prefix/Cellar/$tool/1/bin/$tool"
+  ln -s "../Cellar/$tool/1/bin/$tool" "$tool_prefix/bin/$tool"
+done
+# npm can own a command in the prefix. Homebrew then installs the package
+# without linking it and fails again on every later run.
+ln -s /usr/bin/true "$tool_prefix/bin/eas"
+mkdir "$tool_prefix/Cellar/eas-cli"
+run_tools() { env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_HOME="$tool_home" "$devsetup" packages "$@"; }
+for action in check install; do
+  run_tools "$action" < /dev/null 2> "$TEST_ROOT/error" || fail "packages $action failed with existing tools"
+  # Homebrew already has uv, and devsetup itself runs the mise Homebrew installs.
+  has_argument 'brew-skip= bun eas-cli kimi-code ' && has_argument 'skip= claude-code codex ' || fail "packages $action did not keep the existing tools"
+  grep -Fqx 'Existing claude kept: ~/.local/bin/claude' "$TEST_ROOT/error" || fail "packages $action did not name a kept tool"
+  grep -Fqx "Existing eas kept: $tool_prefix/bin/eas (remove it before installing the Homebrew package)" "$TEST_ROOT/error" ||
+    fail "packages $action did not explain a command that blocks the Homebrew link"
+done
+run_tools check optional < /dev/null 2> /dev/null || fail 'packages check optional failed with an existing tool'
+has_argument 'brew-skip= herdr ' || fail 'packages check optional did not keep the existing tool'
+
+echo 'scenario: package decisions use the same Bun directory and search order as zsh'
+custom_bun="$tool_home/custom bun"
+mkdir -p "$custom_bun/bin"
+for action in check install; do
+  HOME="$tool_home" BUN_INSTALL="$custom_bun" run_tools "$action" </dev/null 2> "$TEST_ROOT/error"
+  has_argument 'brew-skip= eas-cli kimi-code ' || fail "$action kept an inactive ~/.bun/bin/bun"
+done
+ln -s /usr/bin/true "$custom_bun/bin/bun"
+ln -s /usr/bin/true "$tool_home/.local/bin/bun"
+HOME="$tool_home" BUN_INSTALL="$custom_bun" run_tools check 2> "$TEST_ROOT/error"
+grep -Fxq 'Existing bun kept: ~/custom bun/bin/bun' "$TEST_ROOT/error" || fail 'Bun should precede ~/.local/bin'
+rm "$tool_home/.local/bin/bun"
+mv "$tool_home/.bun/bin/bun" "$tool_home/.bun/bin/saved-bun"
+HOME="$tool_home" BUN_INSTALL="$custom_bun" run_tools install </dev/null 2> "$TEST_ROOT/error"
+has_argument 'brew-skip= bun eas-cli kimi-code ' || fail 'custom Bun was scheduled for duplicate installation'
+BUN_INSTALL="$custom_bun" run_tools check 2> "$TEST_ROOT/error"
+has_argument 'brew-skip= eas-cli kimi-code ' || fail 'another home inherited the caller Bun directory'
+mv "$tool_home/.bun/bin/saved-bun" "$tool_home/.bun/bin/bun"
+
+echo 'HOMEBREW_BUNDLE_BREW_SKIP=jq' > "$HOME/.homebrew/brew.env"
+if run_tools install < /dev/null > "$TEST_ROOT/error" 2>&1; then fail 'brew.env dropped existing tools'; fi
+grep -Fq "cannot preserve existing apps or tools; check HOMEBREW_BUNDLE_BREW_SKIP in $HOME/.homebrew/brew.env" "$TEST_ROOT/error" ||
+  fail 'missing tool skip setting location'
+echo 'HOMEBREW_BUNDLE_BREW_SKIP+= jq' > "$HOME/.homebrew/brew.env"
+run_tools install < /dev/null 2> /dev/null || fail 'an appended skip prevented the installation'
+rm "$HOME/.homebrew/brew.env"
+if command -v zsh > /dev/null 2>&1 && zsh -fc 'zmodload zsh/zpty' 2> /dev/null; then
+  # A pseudo-terminal stands in for the person: yes to bun, Return for kimi, no to claude.
+  cat > "$TEST_ROOT/terminal.zsh" <<'ZSH'
+zmodload zsh/zpty || exit 1
+devsetup=$1
+shift
+zpty -b session '"$devsetup" packages install'
+# Poll for up to ten seconds. Without text to wait for, read until the command ends.
+read_until() {
+  local chunk seen=
+  repeat 200; do
+    if zpty -r session chunk; then
+      seen+=$chunk
+      print -rn -- "$chunk"
+      [[ -z $1 || $seen != *"$1" ]] || return 0
+    elif ! zpty -t session; then
+      [[ -z $1 ]]
+      return
+    else
+      sleep 0.05
+    fi
+  done
+  return 1
+}
+for answer in "$@"; do
+  read_until '[y/N] ' || exit 1
+  zpty -w -n session "$answer"$'\n'
+done
+read_until ''
+ZSH
+  env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_HOME="$tool_home" zsh -f "$TEST_ROOT/terminal.zsh" "$devsetup" y '' n \
+    > "$TEST_ROOT/terminal.out" 2>&1 || fail 'packages install did not ask about each existing tool'
+  # The managed shells search the Kimi directory only after Homebrew.
+  for question in 'bun is already installed at ~/.bun/bin/bun and stays first on PATH.' 'kimi is already installed at ~/.kimi-code/bin/kimi.'; do
+    grep -Fq "$question Install the Homebrew package too? [y/N]" "$TEST_ROOT/terminal.out" || fail "the prompt did not say: $question"
+  done
+  has_argument 'brew-skip= eas-cli kimi-code ' && has_argument 'skip= claude-code codex ' || fail 'packages install ignored the answers'
+else
+  echo 'skip: terminal prompt scenario (zsh with zpty is not available)'
+fi
+rm -r "$tool_prefix/bin" "$tool_prefix/Cellar"
 
 echo 'scenario: unsupported platforms stop before setup even with Homebrew installed'
 platform_bin="$TEST_ROOT/platform-bin"
@@ -264,7 +505,8 @@ run_home() {
   env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$home" XDG_STATE_HOME="${test_state_home:-$home/.local/state}" CHEZMOI_BIN="$real_chezmoi" "$devsetup" "$@"
 }
 keybindings='Library/Application Support/Code/User/keybindings.json'
-managed=(.zprofile .zshrc .tmux.conf .config/ghostty/config.ghostty .config/mise/config.toml .config/git/ignore "$keybindings")
+settings="${keybindings%/*}/settings.json"
+managed=(".config/ghostty/themes/Herdr Paper" ".config/ghostty/themes/Herdr Graphite" .zprofile .zshrc .config/ghostty/config.ghostty .config/mise/config.toml .config/git/ignore "$keybindings" "$settings")
 
 echo 'scenario: a permissive umask cannot expose writable startup files'
 for mask in 000 077; do
@@ -290,13 +532,20 @@ done
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail '.zshrc differs from its source'
 cmp -s "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/keybindings.json" "$home/$keybindings" \
   || fail 'a fresh home did not get the VS Code keybinding seed'
+cmp -s "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/settings.json" "$home/$settings" \
+  || fail 'a fresh home did not get the VS Code settings seed'
 if command -v jq >/dev/null 2>&1; then
+  jq -e '."files.autoSave" == "afterDelay" and ."editor.minimap.enabled" == false and
+    ."workbench.iconTheme" == "vscode-icons" and ."terminal.integrated.fontFamily" == "JetBrains Mono" and
+    (."editor.fontFamily" | contains("JetBrains Mono"))' "$home/$settings" >/dev/null || fail 'invalid VS Code defaults'
   # Check only the seed in a new home. Existing shortcuts may be JSONC.
   # VS Code evaluates competing shortcuts from the bottom of the file.
   jq -es '
     length == 1 and (.[0] |
       type == "array" and
       all(.[]; (.key | type == "string") and (.command | type == "string")) and
+      any(.[]; .key == "ctrl+n" and .command == "explorer.newFile" and .when == "filesExplorerFocus && !inputFocus") and
+      any(.[]; .key == "ctrl+shift+n" and .command == "explorer.newFolder" and .when == "filesExplorerFocus && !inputFocus") and
       ([.[] | select((.key | ascii_downcase) == "shift+enter" and
                      (.when == null or .when == "terminalFocus"))] | last |
         .when == "terminalFocus" and
@@ -304,10 +553,10 @@ if command -v jq >/dev/null 2>&1; then
         .args.text == "\u001b\r"))
   ' "$home/$keybindings" >/dev/null || fail 'invalid Shift+Enter shortcut for the VS Code terminal'
 else
-  echo 'skip: VS Code shortcut semantics (jq is not installed)'
+  echo 'skip: VS Code settings and shortcut semantics (jq is not installed)'
 fi
 # Only home/ is the source: nothing else from the checkout may land in a home.
-[[ "$(ls -A "$home" | LC_ALL=C sort | tr '\n' ' ')" == '.config .local .tmux.conf .zprofile .zshrc Library ' ]] \
+[[ "$(ls -A "$home" | LC_ALL=C sort | tr '\n' ' ')" == '.config .local .zprofile .zshrc Library ' ]] \
   || fail "apply wrote entries beyond the managed home files: $(ls -A "$home" | tr '\n' ' ')"
 [[ -z "$(run_home diff)" && -z "$(run_home status)" ]] || fail 'the second diff is not empty'
 output="$(run_home apply < /dev/null)"
@@ -333,24 +582,20 @@ for path in nested/.claude/settings.json nested/mise.toml; do
   if fixture_git check-ignore -q -- "$path"; then fail "Git ignored shared settings at $path"; fi
 done
 
-if tmux_bin="$(command -v tmux)"; then
-  echo 'scenario: tmux loads the mouse option from the applied home'
-  # A relative socket keeps long macOS temp paths out of the Unix socket name.
-  mouse="$(cd "$TEST_ROOT" && "${fixture_env[@]}" SHELL=/bin/sh TERM=dumb "$tmux_bin" \
-    -S tmux.sock -f "$home/.tmux.conf" start-server \; show-options -gv mouse \; kill-server)"
-  [[ "$mouse" == on ]] || fail 'tmux did not enable the mouse option'
-else
-  echo 'skip: tmux configuration (tmux is not installed)'
-fi
-
 ghostty="$(command -v ghostty || true)"
 [[ -n "$ghostty" ]] || ghostty=/Applications/Ghostty.app/Contents/MacOS/ghostty
 if [[ -x "$ghostty" ]]; then
-  echo 'scenario: Ghostty discovers the applied config and loads its theme'
+  echo 'scenario: Ghostty loads the theme, font and terminal shortcuts'
   # Core Foundation uses this override when Ghostty checks Application Support.
   "${fixture_env[@]}" CFFIXED_USER_HOME="$home" "$ghostty" +validate-config
   "${fixture_env[@]}" CFFIXED_USER_HOME="$home" "$ghostty" +show-config --no-pager > "$TEST_ROOT/ghostty.conf"
-  grep -Fxq 'theme = Atom One Dark' "$TEST_ROOT/ghostty.conf" || fail 'Ghostty did not load the configured theme'
+  grep -Fxq 'font-size = 14' "$TEST_ROOT/ghostty.conf" || fail 'unexpected Ghostty font size'
+  grep -Eq '^background = #(ffffff|17191d)$' "$TEST_ROOT/ghostty.conf" || fail 'Ghostty did not resolve a Herdr palette'
+  grep -Fxq 'theme = light:Herdr Paper,dark:Herdr Graphite' "$TEST_ROOT/ghostty.conf" || fail 'Ghostty did not load the configured theme'
+  grep -Fxq 'font-family = JetBrains Mono' "$TEST_ROOT/ghostty.conf" || fail 'Ghostty did not load JetBrains Mono'
+  "${fixture_env[@]}" CFFIXED_USER_HOME="$home" "$ghostty" +list-keybinds > "$TEST_ROOT/ghostty.keys"
+  grep -Fxq 'keybind = shift+enter=csi:13;2u' "$TEST_ROOT/ghostty.keys" || fail 'Ghostty lost Shift+Enter'
+  grep -Fxq 'keybind = super+v=paste_from_clipboard' "$TEST_ROOT/ghostty.keys" || fail 'Ghostty lost Command+V'
 else
   echo 'skip: Ghostty configuration (Ghostty is not installed)'
 fi
@@ -378,11 +623,11 @@ cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'skip changed the existi
 [[ "$(mode_of "$home/.zshrc")" == 600 ]] || fail 'skip changed the mode of .zshrc'
 [[ -L "$home/.zprofile" && "$(readlink "$home/.zprofile")" == profile-source ]] || fail 'skip replaced the linked .zprofile'
 [[ "$(cat "$home/.config/git/ignore")" == '# my own ignore rules' ]] || fail 'skip changed the existing Git ignore file'
-[[ -f "$home/.tmux.conf" ]] || fail 'skipping conflicts kept apply from adding new files'
+[[ -f "$home/.config/ghostty/config.ghostty" && -f "$home/.config/mise/config.toml" ]] || fail 'skipping conflicts kept apply from adding new files'
 [[ -z "$(run_home backups)" ]] || fail 'apply published an undo backup containing only skipped files'
 
 # Exercise restore of changed files alongside a newly added file.
-rm "$home/.tmux.conf"
+rm "$home/.config/ghostty/config.ghostty"
 printf 'all-overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail "apply with overwrite failed: $(tail -n 2 "$TEST_ROOT/apply.out")"
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail 'overwrite did not install the managed .zshrc'
 cmp -s "$TEST_ROOT/custom-keybindings" "$home/$keybindings" || fail 'apply replaced existing VS Code shortcuts'
@@ -412,8 +657,8 @@ cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'restore did not bring b
 grep -q '^restored: .zshrc$' "$TEST_ROOT/restore.out" || fail 'restore did not list .zshrc'
 output="$(run_home restore "$backup_name")"
 [[ "$output" != *'Pre-restore files:'* ]] || fail 'repeat restore made a redundant recovery directory'
-grep -q '^left in place (added by apply): .tmux.conf$' <<< "$output" || fail 'restore did not name the files apply added'
-[[ -f "$home/.tmux.conf" ]] || fail 'restore removed a file apply added'
+grep -Fxq 'left in place (added by apply): .config/ghostty/config.ghostty' <<< "$output" || fail 'restore did not name the files apply added'
+[[ -f "$home/.config/ghostty/config.ghostty" ]] || fail 'restore removed a file apply added'
 if run_home restore ../backups > /dev/null 2>&1; then fail 'restore accepted a path'; fi
 if run_home restore 19700101-000000 > /dev/null 2>&1; then fail 'restore accepted an unknown backup'; fi
 
@@ -460,27 +705,27 @@ env PATH="$clean_path" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state"
 
 echo 'scenario: restore leaves later edits to skipped files alone'
 home="$TEST_ROOT/mixed"
-mkdir "$home"
-echo 'original tmux' > "$home/.tmux.conf"
+mkdir -p "$home/.config/ghostty"
+echo 'original ghostty' > "$home/.config/ghostty/config.ghostty"
 echo 'original zshrc' > "$home/.zshrc"
 # Probing the layout must leave both answers for the conflict prompts.
 echo 'read -r unused || true' > "$home/.zshenv"
 printf 'skip\noverwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'mixed skip and overwrite failed'
-[[ "$(cat "$home/.tmux.conf")" == 'original tmux' ]] || fail 'apply changed a skipped file'
+[[ "$(cat "$home/.config/ghostty/config.ghostty")" == 'original ghostty' ]] || fail 'apply changed a skipped file'
 cmp -s "$REPO_ROOT/home/dot_zshrc" "$home/.zshrc" || fail 'apply missed the accepted change'
-echo 'edit after skip' > "$home/.tmux.conf"
+echo 'edit after skip' > "$home/.config/ghostty/config.ghostty"
 run_home restore > /dev/null
-[[ "$(cat "$home/.tmux.conf")" == 'edit after skip' ]] || fail 'restore erased a later edit to the skipped file'
+[[ "$(cat "$home/.config/ghostty/config.ghostty")" == 'edit after skip' ]] || fail 'restore erased a later edit to the skipped file'
 [[ "$(cat "$home/.zshrc")" == 'original zshrc' ]] || fail 'restore missed the overwritten file'
 
 echo 'scenario: a partial apply can undo the files it changed before an unanswered prompt'
 if printf 'overwrite\n' | run_home apply > "$TEST_ROOT/apply.out" 2>&1; then
   fail 'apply accepted an unanswered second conflict'
 fi
-cmp -s "$REPO_ROOT/home/dot_tmux.conf" "$home/.tmux.conf" || fail 'partial apply missed its accepted change'
+cmp -s "$REPO_ROOT/home/dot_config/ghostty/config.ghostty" "$home/.config/ghostty/config.ghostty" || fail 'partial apply missed its accepted change'
 echo 'untouched after partial apply' > "$home/.zshrc"
 run_home restore > /dev/null
-[[ "$(cat "$home/.tmux.conf")" == 'edit after skip' ]] || fail 'partial apply lost the original file'
+[[ "$(cat "$home/.config/ghostty/config.ghostty")" == 'edit after skip' ]] || fail 'partial apply lost the original file'
 [[ "$(cat "$home/.zshrc")" == 'untouched after partial apply' ]] || fail 'restore changed the unanswered file'
 
 echo 'scenario: restore preserves inherited and link ACLs without granting new access'
@@ -488,9 +733,10 @@ echo 'scenario: restore preserves inherited and link ACLs without granting new a
   home="$TEST_ROOT/acl home"
   mkdir "$home"
   chmod +a 'everyone allow read,readattr,file_inherit,directory_inherit' "$home"
-  echo private > "$home/.tmux.conf"
-  chmod -N "$home/.tmux.conf"
-  chmod 600 "$home/.tmux.conf"
+  mkdir -p "$home/.config/ghostty"
+  echo private > "$home/.config/ghostty/config.ghostty"
+  chmod -N "$home/.config/ghostty/config.ghostty"
+  chmod 600 "$home/.config/ghostty/config.ghostty"
   echo original > "$home/.zshrc"
   chmod +a 'group:staff deny execute' "$home/.zshrc"
   ln -s 'missing profile' "$home/.zprofile"
@@ -509,7 +755,7 @@ echo 'scenario: restore preserves inherited and link ACLs without granting new a
   [[ "$(acl_of "$recovery/.zshrc")" == "$edited_acl" ]] || fail 'recovery lost the edited ACL'
   [[ "$(acl_of "$home/.zshrc")" == "$file_acl" ]] || fail 'restore changed the original ACL'
   [[ "$(acl_of "$home/.zprofile")" == "$link_acl" && "$(readlink "$home/.zprofile")" == 'missing profile' ]] || fail 'restore changed the link or its ACL'
-  [[ -z "$(acl_of "$home/.tmux.conf")" && "$(cat "$home/.tmux.conf")" == private ]] || fail 'restore granted access to a private file'
+  [[ -z "$(acl_of "$home/.config/ghostty/config.ghostty")" && "$(cat "$home/.config/ghostty/config.ghostty")" == private ]] || fail 'restore granted access to a private file'
   output="$(run_home restore)"
   [[ "$output" != *'Pre-restore files:'* ]] || fail 'restored ACLs did not match the backup'
 )
@@ -546,7 +792,7 @@ case "${3:-$2}" in
       interrupt) kill -TERM "$PPID" ;;
       partial) printf 'orig' > "$3"; exit 1 ;;
     esac ;;
-  .devsetup-keybindings.*/seed)
+  .devsetup-vscode.*/seed)
     if [ "$DEVSETUP_TEST_RACE" = seed ]; then
       parent="$DEVSETUP_HOME/Library/Application Support/Code/User"
       mv "$parent" "$DEVSETUP_HOME/moved-user"
@@ -557,8 +803,8 @@ STUB
 chmod +x "$TEST_ROOT/apply-bin/cp"
 for race in edit interrupt partial seed; do
   home="$TEST_ROOT/copy-$race"
-  mkdir "$home"
-  echo original > "$home/.tmux.conf"
+  mkdir -p "$home/.config/ghostty"
+  echo original > "$home/.config/ghostty/config.ghostty"
   [[ "$race" == seed ]] || echo original > "$home/.zprofile"
   code=0
   printf 'all-overwrite\n' | env PATH="$TEST_ROOT/apply-bin:$clean_path" DEVSETUP_TEST_RACE="$race" DEVSETUP_HOME="$home" \
@@ -572,14 +818,14 @@ for race in edit interrupt partial seed; do
   esac
   [[ -z "$(find "$home/.local/state" -name .zprofile)" ]] || fail "apply kept an unused snapshot after $race"
   run_home restore > /dev/null
-  [[ "$(cat "$home/.tmux.conf")" == original ]] || fail "apply lost the earlier overwrite after $race"
+  [[ "$(cat "$home/.config/ghostty/config.ghostty")" == original ]] || fail "apply lost the earlier overwrite after $race"
 done
 
 echo 'scenario: TERM ends a blocked conflict prompt and publishes earlier changes'
 (
   home="$TEST_ROOT/prompt-interrupt"
-  mkdir "$home"
-  echo original > "$home/.tmux.conf"
+  mkdir -p "$home/.config/ghostty"
+  echo original > "$home/.config/ghostty/config.ghostty"
   echo profile > "$home/.zprofile"
   mkfifo "$TEST_ROOT/answers"
   exec 7<>"$TEST_ROOT/answers"
@@ -603,7 +849,7 @@ echo 'scenario: TERM ends a blocked conflict prompt and publishes earlier change
   [[ "$attempt" -lt 100 && "$code" == 143 ]] || fail 'TERM did not interrupt the pending read'
   [[ "$(cat "$home/.zprofile")" == profile ]] || fail 'apply wrote after the interrupted prompt'
   run_home restore > /dev/null
-  [[ "$(cat "$home/.tmux.conf")" == original ]] || fail 'lost the earlier overwrite on TERM'
+  [[ "$(cat "$home/.config/ghostty/config.ghostty")" == original ]] || fail 'lost the earlier overwrite on TERM'
 )
 
 echo 'scenario: an apply error after writing still preserves the original'
@@ -800,7 +1046,7 @@ echo 'scenario: a damaged manifest is rejected before the first restore or recov
 home="$TEST_ROOT/legacy"
 echo 'legacy profile' > "$legacy_dir/files/.zprofile"
 chmod 644 "$legacy_dir/files/.zprofile"
-ln -s missing "$legacy_dir/files/.tmux.conf"
+ln -s missing "$legacy_dir/files/.legacy-link"
 echo 'external profile' > "$TEST_ROOT/external-profile"
 ln -s "$TEST_ROOT/external-profile" "$home/.zprofile"
 for defect in empty truncated extra-tab duplicate invalid-mode changed-mode link-mode new-mode repeated-link; do
@@ -812,8 +1058,8 @@ for defect in empty truncated extra-tab duplicate invalid-mode changed-mode link
       duplicate) printf 'file\t644\t.zprofile\n' ;;
       invalid-mode) printf 'file\t888\t.zshrc\n' ;;
       changed-mode) printf 'file\t600\t.zshrc\n' ;;
-      link-mode) printf 'link\t644\t.tmux.conf\n' ;;
-      new-mode) printf 'new\t644\t.tmux.conf\n' ;;
+      link-mode) printf 'link\t644\t.legacy-link\n' ;;
+      new-mode) printf 'new\t644\t.legacy-link\n' ;;
       # A second recovery copy could follow the link saved by the first.
       repeated-link) printf 'file\t600\t.zprofile\n' ;;
     esac
@@ -840,14 +1086,20 @@ recovery="$(sed -n 's/^Pre-restore files: //p' <<< "$output")"
 echo 'scenario: a file edited after apply is not replaced without an answer'
 home="$TEST_ROOT/empty home"
 cp "$TEST_ROOT/custom-keybindings" "$home/$keybindings"
-[[ -z "$(run_home status)" && -z "$(run_home diff)" ]] || fail 'locally edited VS Code shortcuts were treated as drift'
+printf '%s\n' '// local settings' '{"files.autoSave":"off",}' > "$TEST_ROOT/custom-settings"
+cp "$TEST_ROOT/custom-settings" "$home/$settings"
+[[ -z "$(run_home status)" && -z "$(run_home diff)" ]] || fail 'locally edited VS Code files were treated as drift'
+rm "$home/$keybindings"
+run_home apply < /dev/null > /dev/null
+cmp -s "$TEST_ROOT/custom-settings" "$home/$settings" || fail 'seeding shortcuts replaced local settings'
+[[ -f "$home/$keybindings" ]] || fail 'existing settings prevented seeding shortcuts'
 # A profile manager may create its target later. Preserve even a dangling link.
 rm "$home/$keybindings"
 ln -s profile-shortcuts.json "$home/$keybindings"
-printf '%s\n' '# edited by hand' >> "$home/.tmux.conf"
-cp "$home/.tmux.conf" "$TEST_ROOT/tmux-edited"
+printf '%s\n' '# edited by hand' >> "$home/.config/ghostty/config.ghostty"
+cp "$home/.config/ghostty/config.ghostty" "$TEST_ROOT/ghostty-edited"
 if run_home apply < /dev/null > /dev/null 2>&1; then fail 'apply replaced an edited file without asking'; fi
-cmp -s "$TEST_ROOT/tmux-edited" "$home/.tmux.conf" || fail 'an unanswered conflict changed the edited file'
+cmp -s "$TEST_ROOT/ghostty-edited" "$home/.config/ghostty/config.ghostty" || fail 'an unanswered conflict changed the edited file'
 printf 'overwrite\n' | run_home apply > /dev/null 2>&1 || fail 'apply did not accept an overwrite answer'
 [[ -z "$(run_home status)" ]] || fail 'status is not empty after resolving the edit'
 [[ -L "$home/$keybindings" && ! -e "$home/$keybindings" ]] || fail 'apply replaced a linked VS Code profile'
@@ -855,8 +1107,8 @@ printf 'overwrite\n' | run_home apply > /dev/null 2>&1 || fail 'apply did not ac
 echo 'scenario: shortcuts created by an editor while apply waits belong to the editor'
 home="$TEST_ROOT/shortcuts-race"
 shortcut_parent="$home/${keybindings%/*}"
-mkdir -p "$shortcut_parent"
-echo 'original tmux' > "$home/.tmux.conf"
+mkdir -p "$shortcut_parent" "$home/.config/ghostty"
+echo 'original ghostty' > "$home/.config/ghostty/config.ghostty"
 answer_after_prompt() {
   local answer="$1" attempt
   shift
@@ -871,20 +1123,25 @@ answer_after_prompt() {
   fail 'timed out waiting for the conflict prompt'
 }
 chmod 600 "$TEST_ROOT/custom-keybindings"
-answer_after_prompt all-overwrite cp -p "$TEST_ROOT/custom-keybindings" "$home/$keybindings" |
+save_vscode_files() {
+  cp -p "$TEST_ROOT/custom-keybindings" "$home/$keybindings" && cp "$TEST_ROOT/custom-settings" "$home/$settings"
+}
+answer_after_prompt all-overwrite save_vscode_files |
   run_home apply > "$TEST_ROOT/race.out" 2>&1 || fail 'apply failed after the editor saved its shortcuts'
 cmp -s "$TEST_ROOT/custom-keybindings" "$home/$keybindings" || fail 'apply replaced the concurrent edit'
+cmp -s "$TEST_ROOT/custom-settings" "$home/$settings" || fail 'apply replaced settings created during a prompt'
 [[ "$(mode_of "$home/$keybindings")" == 600 ]] || fail 'apply changed the mode of the concurrent edit'
 race_manifest="$(find "$home/.local/state" -name manifest.tsv)"
-[[ -f "$race_manifest" ]] || fail 'the accepted .tmux.conf overwrite was not backed up'
+[[ -f "$race_manifest" ]] || fail 'the accepted .config/ghostty/config.ghostty overwrite was not backed up'
 if grep -Fq "$keybindings" "$race_manifest"; then fail "apply claimed the editor's shortcuts in its backup"; fi
+if grep -Fq "$settings" "$race_manifest"; then fail "apply claimed the editor's settings in its backup"; fi
 
 echo 'scenario: a home has one writer across path aliases and state directories'
 (
   home="$TEST_ROOT/lock-home"
-  mkdir "$home"
+  mkdir -p "$home/.config/ghostty"
   ln -s "$home" "$TEST_ROOT/lock-alias"
-  echo original > "$home/.tmux.conf"
+  echo original > "$home/.config/ghostty/config.ghostty"
   competing_writers() {
     local action home="$TEST_ROOT/lock-alias" test_state_home="$TEST_ROOT/other-state"
     for action in apply restore; do
@@ -904,16 +1161,16 @@ echo 'scenario: a home has one writer across path aliases and state directories'
   fi
   chmod 700 "$home"
   run_home restore > /dev/null
-  [[ "$(cat "$home/.tmux.conf")" == original ]] || fail 'restore failed after the home lock was released'
+  [[ "$(cat "$home/.config/ghostty/config.ghostty")" == original ]] || fail 'restore failed after the home lock was released'
 )
 
 echo 'scenario: restore recovers the versions that existed when overwrite was accepted'
 (
   home="$TEST_ROOT/overwrite-race"
-  mkdir "$home"
-  echo 'before the prompt' > "$home/.tmux.conf"
+  mkdir -p "$home/.config/ghostty"
+  echo 'before the prompt' > "$home/.config/ghostty/config.ghostty"
   save_at_prompt() {
-    echo 'saved while waiting' > "$home/.tmux.conf"
+    echo 'saved while waiting' > "$home/.config/ghostty/config.ghostty"
     echo 'created while waiting' > "$home/.zshrc"
     chmod 600 "$home/.zshrc"
   }
@@ -922,12 +1179,12 @@ echo 'scenario: restore recovers the versions that existed when overwrite was ac
     run_home apply > "$TEST_ROOT/race.out" 2>&1 || fail 'apply failed after concurrent edits'
   cmp -s "$home/.zshrc" "$REPO_ROOT/home/dot_zshrc" || fail 'the accepted overwrite was not applied'
   run_home restore > /dev/null
-  [[ "$(cat "$home/.tmux.conf")" == 'saved while waiting' ]] || fail 'restore lost the last save to the conflicting file'
+  [[ "$(cat "$home/.config/ghostty/config.ghostty")" == 'saved while waiting' ]] || fail 'restore lost the last save to the conflicting file'
   [[ "$(cat "$home/.zshrc")" == 'created while waiting' && "$(mode_of "$home/.zshrc")" == 600 ]] || fail 'restore lost a file created during an earlier prompt'
 )
 
 echo 'scenario: shortcuts stay inside the target home when an editor replaces a parent with a link'
-echo 'another tmux edit' > "$home/.tmux.conf"
+echo 'another ghostty edit' > "$home/.config/ghostty/config.ghostty"
 rm "$home/$keybindings"
 mkdir "$TEST_ROOT/external-shortcuts"
 swap_shortcut_parent() {
@@ -954,9 +1211,9 @@ STUB
 chmod +x "$TEST_ROOT/vanishing-chezmoi"
 for kind in 'created by this apply' 'present before the apply'; do
   home="$TEST_ROOT/shortcuts-vanish ${kind%% *}"
-  mkdir "$home"
+  mkdir -p "$home/.config/ghostty"
   [[ "$kind" == created* ]] || mkdir -p "$home/${keybindings%/*}"
-  echo 'original tmux' > "$home/.tmux.conf"
+  echo 'original ghostty' > "$home/.config/ghostty/config.ghostty"
   if printf 'all-overwrite\n' | env PATH="$clean_path" HOMEBREW_PREFIX="$nowhere" DEVSETUP_HOME="$home" \
       XDG_STATE_HOME="$home/.local/state" CHEZMOI_BIN="$TEST_ROOT/vanishing-chezmoi" \
       DEVSETUP_TEST_CHEZMOI="$real_chezmoi" DEVSETUP_TEST_VANISH="$home/${keybindings%/*}" \
@@ -983,11 +1240,28 @@ case "\$1" in
   --version) echo 'Homebrew test' ;;
   --prefix) echo '$prefix' ;;
   bundle)
-    if [ "\$2" = install ]; then printf '%s\n' "\$@" > "\$DEVSETUP_TEST_ARGS"; fi
+    [ "\$2" != install ] || printf '%s\n' "\$@" >> "\$DEVSETUP_TEST_ARGS"
+    for last do :; done
+    # Homebrew handles Ctrl-C itself and exits with an ordinary status.
+    if [ "\${last##*/}" = "\${DEVSETUP_TEST_INTERRUPTED_BREWFILE:-}" ]; then trap '' INT; kill -INT 0; exit 130; fi
+    [ "\${last##*/}" != "\${DEVSETUP_TEST_FAILING_BREWFILE:-}" ] || exit 1
+    [ -z "\${DEVSETUP_TEST_REQUIRED_SKIP:-}" ] ||
+      case " \${HOMEBREW_BUNDLE_CASK_SKIP:-} " in *" \$DEVSETUP_TEST_REQUIRED_SKIP "*) ;; *) exit 1 ;; esac
+    [ -z "\${DEVSETUP_TEST_REQUIRE_BUN:-}" ] ||
+      case " \${HOMEBREW_BUNDLE_BREW_SKIP:-} " in *" bun "*) ;; *) exit 1 ;; esac
     exit 0 ;;
 esac
 STUB
-printf '#!/bin/sh\nexit 0\n' > "$prefix/bin/tmux"
+cat > "$prefix/bin/git" <<'STUB'
+#!/bin/sh
+[ "$HOME" -ef "$PWD" ] || exit 1
+case "$*" in
+  'config --get-regexp ^filter[.]lfs[.](clean|smudge|process)$') [ -e "$HOME/lfs-configured" ] ;;
+  'lfs install --skip-repo') [ ! -e "$HOME/lfs-broken" ] && touch "${GIT_CONFIG_GLOBAL:-$HOME/lfs-installed}" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$prefix/bin/git"
 cat > "$prefix/bin/mise" <<'STUB'
 #!/bin/sh
 tools="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes"
@@ -1026,20 +1300,73 @@ for tool in java javac; do
   printf '#!/bin/sh\n[ "$1" = -version ]\n' > "$home/test-runtimes/$tool"
 done
 chmod +x "$home"/test-runtimes/*
-chmod +x "$prefix/bin/brew" "$prefix/bin/tmux" "$prefix/bin/mise"
+chmod +x "$prefix/bin/brew" "$prefix/bin/mise"
 ln -s "$real_chezmoi" "$prefix/bin/chezmoi"
+# Shell checks may resolve these tools, but must never launch an account client.
+# Homebrew links each command from the directory of its package.
+while read -r package tool; do
+  mkdir -p "$prefix/$package/1/bin"
+  printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' 'exit 1' > "$prefix/$package/1/bin/$tool"
+  chmod +x "$prefix/$package/1/bin/$tool"
+  ln -s "../$package/1/bin/$tool" "$prefix/bin/$tool"
+done <<'PACKAGES'
+Cellar/jq jq
+Cellar/ripgrep rg
+Cellar/git-lfs git-lfs
+Cellar/gh gh
+Cellar/bun bun
+Cellar/eas-cli eas
+Cellar/pipx pipx
+Cellar/uv uv
+Cellar/kimi-code kimi
+Caskroom/claude-code claude
+Caskroom/codex codex
+PACKAGES
 run_doctor() {
   env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" "$devsetup" doctor
 }
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor failed on an applied home: $(grep '^error' "$TEST_ROOT/doctor.out" | head -n 3)"
-grep -q '^ok: non-login interactive shell finds tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check tmux in a non-login shell'
-grep -q '^ok: login shell has ~/.local/bin on PATH once$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check ~/.local/bin'
+mv "$DEVSETUP_APPS_DIR/Slack.app" "$TEST_ROOT/saved-slack"
+if run_doctor > "$TEST_ROOT/missing.out" 2>&1; then fail 'doctor accepted a missing Slack.app'; fi
+grep -Fq 'required apps and extensions are missing' "$TEST_ROOT/missing.out" || fail 'doctor missed the failing group'
+mv "$TEST_ROOT/saved-slack" "$DEVSETUP_APPS_DIR/Slack.app"
+[[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor ran a CLI while checking PATH'
 shell_labels=('login shell' 'non-login interactive shell' 'non-interactive login shell')
+for label in "${shell_labels[@]}"; do
+  grep -Fqx "ok: $label finds Homebrew and all required CLI tools" "$TEST_ROOT/doctor.out" || fail "doctor did not check tools in $label"
+  grep -Fqx "ok: $label has ~/.local/bin on PATH once" "$TEST_ROOT/doctor.out" || fail "doctor did not check ~/.local/bin in $label"
+done
 for tool in node pnpm java javac; do
   for label in "${shell_labels[@]}"; do
     grep -Fxq "ok: $label runs the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool in $label"
   done
 done
+if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without the base packages'; fi
+grep -Fqx 'error: base packages are missing; run ./devsetup packages check base' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing base packages'
+
+echo 'scenario: doctor accepts a tool kept outside Homebrew that every shell finds'
+mkdir -p "$home/.local/bin"
+rm "$prefix/bin/claude"
+cp "$prefix/Caskroom/claude-code/1/bin/claude" "$home/.local/bin/claude"
+env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" \
+  DEVSETUP_TEST_REQUIRED_SKIP=claude-code "$devsetup" doctor --cli-only > "$TEST_ROOT/doctor.out" 2>&1 ||
+  fail "doctor rejected a kept tool: $(grep '^error' "$TEST_ROOT/doctor.out" | head -n 3)"
+[[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor ran a kept CLI'
+rm "$home/.local/bin/claude"
+ln -s ../Caskroom/claude-code/1/bin/claude "$prefix/bin/claude"
+
+echo 'scenario: Bundle receipts cannot hide unlinked CLI commands or a missing local path'
+mkdir "$home/partial-bin"
+for tool in brew mise chezmoi jq git git-lfs gh pipx uv codex; do ln -s "$prefix/bin/$tool" "$home/partial-bin/$tool"; done
+cat > "$home/.zprofile.local" <<'EOF'
+if [[ ! -o interactive ]]; then path=("$HOME/test-runtimes" "$HOME/partial-bin" /usr/bin /bin); fi
+EOF
+if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor ignored missing CLI tools in a login task'; fi
+for tool in rg bun eas kimi claude; do
+  grep -Fqx "error: non-interactive login shell does not find $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool"
+done
+grep -Fqx 'error: non-interactive login shell has ~/.local/bin on PATH 0 times' "$TEST_ROOT/doctor.out" || fail 'doctor missed a login PATH override'
+rm "$home/.zprofile.local"
 
 echo 'scenario: different shell selections are advisory and aliases of one executable are equivalent'
 mkdir -p "$home/other/test-runtimes"
@@ -1065,7 +1392,7 @@ grep -Fq 'ZDOTDIR' "$TEST_ROOT/doctor.out" || fail 'doctor did not explain the s
 echo 'exit 71' > "$TEST_ROOT/zsh-config/.zshenv"
 ZDOTDIR="$TEST_ROOT/zsh-config" run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'another home inherited ZDOTDIR'
 
-echo 'scenario: install sets up the base group and checks runtimes from the destination home'
+echo 'scenario: install sets up required groups and checks runtimes from the destination home'
 install_home="$TEST_ROOT/install home"
 mkdir "$install_home"
 cp -R "$home/test-runtimes" "$install_home/"
@@ -1075,10 +1402,71 @@ in_install_home() {
 }
 : > "$DEVSETUP_TEST_ARGS"
 DEVSETUP_TEST_LOCKS="$install_home/.local/state" MISE_DATA_DIR="$TEST_ROOT/caller-only-data" XDG_CONFIG_HOME="$TEST_ROOT/caller-only-config" \
-  in_install_home install < /dev/null > "$TEST_ROOT/install.out"
+  GIT_CONFIG_GLOBAL="$TEST_ROOT/caller-only-gitconfig" in_install_home install < /dev/null > "$TEST_ROOT/install.out"
 has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the base package group'
-[[ -f "$install_home/.zshrc" && -f "$install_home/mise-installed" ]] || fail 'install missed home files or runtimes'
-grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'install did not complete doctor'
+has_apps_file || fail 'install missed required apps'
+if has_argument "--file=$REPO_ROOT/Brewfile.optional"; then fail 'install included optional apps'; fi
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'full install did not complete doctor'
+[[ -f "$install_home/lfs-installed" ]] || fail 'missed Git LFS setup in the target home'
+[[ -f "$install_home/mise-installed" ]] || fail 'full install did not install the runtimes'
+grep -Fqx 'ok: required apps and extensions are installed' "$TEST_ROOT/install.out" || fail 'doctor missed required apps'
+: > "$DEVSETUP_TEST_ARGS"
+in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out"
+if has_apps_file || grep -q 'required apps and extensions' "$TEST_ROOT/install.out"; then
+  fail '--cli-only included the apps group'
+fi
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'CLI-only install did not complete doctor'
+
+echo 'scenario: install and doctor honor BUN_INSTALL from the target home'
+mkdir -p "$install_home/custom bun/bin"
+mv "$prefix/bin/bun" "$prefix/bin/saved-bun"
+ln -s /usr/bin/true "$install_home/custom bun/bin/bun"
+printf '%s\n' 'print -n startup' 'export BUN_INSTALL="$HOME/custom bun"' > "$install_home/.zshenv"
+for action in install doctor; do
+  DEVSETUP_TEST_REQUIRE_BUN=1 BUN_INSTALL="$TEST_ROOT/caller-only" in_install_home "$action" --cli-only \
+    </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail "$action did not find the target home's custom Bun"
+done
+rm "$install_home/.zshenv"
+mv "$prefix/bin/saved-bun" "$prefix/bin/bun"
+
+echo 'scenario: install finishes the other steps and doctor after one step fails'
+rm "$install_home/mise-installed"
+if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile.apps in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1; then
+  fail 'install reported success after the app installation failed'
+fi
+[[ -f "$install_home/mise-installed" ]] || fail 'a failed app installation held back the runtimes'
+grep -Fqx 'error: required apps and extensions are missing; run ./devsetup packages check apps' "$TEST_ROOT/install.out" ||
+  fail 'doctor did not follow a failed app installation'
+# The stub mise fails without node, as an outdated mise can for one runtime.
+mv "$install_home/test-runtimes/node" "$install_home/hidden-node"
+: > "$DEVSETUP_TEST_ARGS"
+if in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without the runtimes'; fi
+has_apps_file || fail 'failed runtimes held back the apps'
+grep -Fq 'brew upgrade mise' "$TEST_ROOT/install.out" || fail 'install did not explain the failed runtimes'
+grep -Fq 'error: login shell could not run the mise-managed node' "$TEST_ROOT/install.out" || fail 'doctor did not follow the failed runtimes'
+mv "$install_home/hidden-node" "$install_home/test-runtimes/node"
+touch "$install_home/lfs-broken"
+if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without Git LFS'; fi
+grep -Fqx 'error: Git LFS was not set up; run git lfs install --skip-repo' "$TEST_ROOT/install.out" || fail 'install did not explain the Git LFS failure'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'a Git LFS failure held back the later steps'
+rm "$install_home/lfs-broken"
+
+echo 'scenario: install leaves Git LFS filters that are already set'
+rm "$install_home/lfs-installed"
+touch "$install_home/lfs-configured"
+in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with existing Git LFS filters'
+[[ ! -e "$install_home/lfs-installed" ]] || fail 'install replaced the existing Git LFS filters'
+rm "$install_home/lfs-configured"
+
+echo 'scenario: Ctrl-C ends the installation instead of moving on to the next step'
+code=0
+# A test started in the background would otherwise pass on an ignored signal.
+env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$install_home" XDG_STATE_HOME="$install_home/.local/state" \
+  DEVSETUP_TEST_INTERRUPTED_BREWFILE=Brewfile.apps \
+  /usr/bin/perl -e '$SIG{INT} = "DEFAULT"; setpgrp or die $!; exec @ARGV or die $!' "$devsetup" install \
+  < /dev/null > "$TEST_ROOT/install.out" 2>&1 || code=$?
+[[ "$code" == 130 ]] || fail "install ended with $code after Ctrl-C"
+if grep -Fq 'ok: base packages are installed' "$TEST_ROOT/install.out"; then fail 'install went on after Ctrl-C'; fi
 
 echo 'scenario: install and doctor ignore startup output and return home past a cd alias'
 cat > "$install_home/.zshenv" <<'EOF'
@@ -1158,7 +1546,9 @@ touch "$install_home/mise.toml"
 HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/custom config" \
   MISE_IGNORED_CONFIG_PATHS="$install_home/mise.toml" MISE_NODE_VERSION=caller-version MISE_PYTHON_VERSION=caller-version \
   MISE_ENV=caller-profile MISE_PROFILE=caller-profile MISE_ENVIRONMENT=caller-profile \
+  GIT_CONFIG_GLOBAL="$install_home/custom-gitconfig" \
   in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install or doctor ignored custom mise directories'
+[[ -f "$install_home/custom-gitconfig" ]] || fail 'Git LFS setup ignored the current global Git config'
 if grep -Fq 'Note: login shells select' "$TEST_ROOT/install.out"; then fail 'install reported a caller override as login-only'; fi
 rm "$install_home/mise.toml"
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'doctor did not complete with custom directories'
@@ -1202,7 +1592,7 @@ fi
 [[ ! -e "$install_home/mise-installed" && "$(cat "$install_home/.zshrc")" == 'preserve this edit' ]] || fail 'install ignored a conflict'
 
 echo 'scenario: quitting after an overwrite keeps its backup and stops the installation'
-echo 'original tmux' > "$install_home/.tmux.conf"
+echo 'original ignore' > "$install_home/.config/git/ignore"
 rm "$install_home/$keybindings"
 if printf 'overwrite\nquit\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1; then
   fail 'install reported success after quit'
@@ -1210,51 +1600,52 @@ fi
 [[ ! -e "$install_home/mise-installed" && ! -e "$install_home/$keybindings" ]] || fail 'install continued after quit'
 grep -Fq 'Home apply stopped' "$TEST_ROOT/install.out" || fail 'install did not report the interruption'
 in_install_home restore > /dev/null
-[[ "$(cat "$install_home/.tmux.conf")" == 'original tmux' && "$(cat "$install_home/.zshrc")" == 'preserve this edit' ]] || fail 'quit lost a partial apply or changed the unanswered file'
+[[ "$(cat "$install_home/.config/git/ignore")" == 'original ignore' && "$(cat "$install_home/.zshrc")" == 'preserve this edit' ]] || fail 'quit lost a partial apply or changed the unanswered file'
 
 echo 'scenario: install accepts a skipped file and standalone doctor still reports its drift'
 cp "$REPO_ROOT/home/dot_zshrc" "$install_home/.zshrc"
 printf 'skip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 || fail 'skipping a healthy home file failed the install'
-[[ -f "$install_home/mise-installed" && "$(cat "$install_home/.tmux.conf")" == 'original tmux' ]] || fail 'install did not honor skip'
-grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/install.out" || fail 'install did not name the skipped path'
+[[ -f "$install_home/mise-installed" && "$(cat "$install_home/.config/git/ignore")" == 'original ignore' ]] || fail 'install did not honor skip'
+grep -Fqx 'kept: .config/git/ignore' "$TEST_ROOT/install.out" || fail 'install did not name the skipped path'
 if in_install_home doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'standalone doctor accepted the previous skip'; fi
-grep -Fq 'home files differ: .tmux.conf' "$TEST_ROOT/doctor.out" || fail 'doctor did not report the remaining drift'
+grep -Fq 'home files differ: .config/git/ignore' "$TEST_ROOT/doctor.out" || fail 'doctor did not report the remaining drift'
 
 echo 'scenario: a concurrent save to the skipped file is kept by install and restore'
-printf '%s\n' 'concurrent tmux edit' > "$TEST_ROOT/new-tmux"
+printf '%s\n' 'concurrent ignore edit' > "$TEST_ROOT/new-ignore"
 echo 'old zshrc' > "$install_home/.zshrc"
 : > "$TEST_ROOT/race.out"
-{ answer_after_prompt diff cp "$TEST_ROOT/new-tmux" "$install_home/.tmux.conf" && printf 'skip\noverwrite\n'; } |
+{ answer_after_prompt diff cp "$TEST_ROOT/new-ignore" "$install_home/.config/git/ignore" && printf 'skip\noverwrite\n'; } |
   in_install_home install > "$TEST_ROOT/race.out" 2>&1 || fail 'concurrent edit of a skipped file failed install'
-grep -Fq 'diff --git a/.tmux.conf b/.tmux.conf' "$TEST_ROOT/race.out" || fail 'conflict preview omitted the file'
-grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/race.out" || fail 'install lost the skip decision'
+grep -Fq 'diff --git a/.config/git/ignore b/.config/git/ignore' "$TEST_ROOT/race.out" || fail 'conflict preview omitted the file'
+grep -Fqx 'kept: .config/git/ignore' "$TEST_ROOT/race.out" || fail 'install lost the skip decision'
 in_install_home restore > /dev/null
-cmp -s "$TEST_ROOT/new-tmux" "$install_home/.tmux.conf" || fail 'restore replaced an edit to the skipped file'
+cmp -s "$TEST_ROOT/new-ignore" "$install_home/.config/git/ignore" || fail 'restore replaced an edit to the skipped file'
 [[ "$(cat "$install_home/.zshrc")" == 'old zshrc' ]] || fail 'restore missed the accepted write'
 cp "$REPO_ROOT/home/dot_zshrc" "$install_home/.zshrc"
 
 echo 'scenario: a skip does not hide another file edited while the prompt is open'
 : > "$TEST_ROOT/race.out"
-if answer_after_prompt skip cp "$install_home/.tmux.conf" "$install_home/.config/git/ignore" |
+if answer_after_prompt skip cp "$install_home/.config/git/ignore" "$install_home/.config/ghostty/config.ghostty" |
     in_install_home install > "$TEST_ROOT/race.out" 2>&1; then
   fail 'install ignored a new home file difference'
 fi
-grep -Fq 'home files differ: .config/git/ignore' "$TEST_ROOT/race.out" || fail 'install did not name the new difference'
+grep -Fq 'home files differ: .config/ghostty/config.ghostty' "$TEST_ROOT/race.out" || fail 'install did not name the new difference'
 
-cp "$REPO_ROOT/home/dot_config/private_git/private_ignore" "$install_home/.config/git/ignore"
-rm "$install_home/.tmux.conf"
+cp "$REPO_ROOT/home/dot_config/ghostty/config.ghostty" "$install_home/.config/ghostty/config.ghostty"
+rm "$install_home/.config/git/ignore"
 printf 'skip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed on a skipped deletion'
-[[ ! -e "$install_home/.tmux.conf" ]] || fail 'install recreated a file whose deletion was kept'
-grep -Fqx 'kept: .tmux.conf' "$TEST_ROOT/install.out" || fail 'install hid a skipped deletion'
+[[ ! -e "$install_home/.config/git/ignore" ]] || fail 'install recreated a file whose deletion was kept'
+grep -Fqx 'kept: .config/git/ignore' "$TEST_ROOT/install.out" || fail 'install hid a skipped deletion'
 
 echo 'scenario: skipping deleted VS Code directories keeps them absent and finishes the install'
-# Only the two directories may prompt: put the skipped .tmux.conf back first.
-cp "$REPO_ROOT/home/dot_tmux.conf" "$install_home/.tmux.conf"
+# Only the two directories may prompt: put the skipped .config/git/ignore back first.
+cp "$REPO_ROOT/home/dot_config/private_git/private_ignore" "$install_home/.config/git/ignore"
+chmod 600 "$install_home/.config/git/ignore"
 rm -r "$install_home/Library/Application Support/Code"
 printf 'skip\nskip\n' | in_install_home install > "$TEST_ROOT/install.out" 2>&1 \
   || fail "install failed after the VS Code directories were skipped: $(tail -n 2 "$TEST_ROOT/install.out")"
 [[ ! -e "$install_home/Library/Application Support/Code" ]] || fail 'install recreated VS Code directories whose deletion was kept'
-for path in 'Library/Application Support/Code' "${keybindings%/*}" "$keybindings"; do
+for path in 'Library/Application Support/Code' "${keybindings%/*}" "$keybindings" "$settings"; do
   grep -Fqx "kept: $path" "$TEST_ROOT/install.out" || fail "install hid the skipped $path"
 done
 
@@ -1299,11 +1690,10 @@ if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor ignored a shadow
 grep -Fq 'error: non-interactive login shell could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed the shadowed login shim'
 grep -Fqx 'ok: login shell runs the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'interactive activation did not take precedence'
 rm "$home/.zprofile.local"
-rm "$prefix/bin/tmux"
-if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without tmux'; fi
-grep -q '^error: non-login interactive shell does not find tmux$' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing tmux'
-printf '#!/bin/sh\nexit 0\n' > "$prefix/bin/tmux"
-chmod +x "$prefix/bin/tmux"
+rm "$prefix/bin/chezmoi"
+if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without chezmoi'; fi
+grep -q '^error: non-login interactive shell does not find chezmoi$' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing chezmoi'
+ln -s "$real_chezmoi" "$prefix/bin/chezmoi"
 printf '%s\n' 'echo startup problem >&2' > "$home/.zshrc.local"
 if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed although a shell writes errors'; fi
 grep -q 'writes errors while starting' "$TEST_ROOT/doctor.out" || fail 'doctor did not report the startup error'
