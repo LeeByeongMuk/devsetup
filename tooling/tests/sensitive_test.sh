@@ -119,6 +119,10 @@ fi
 
 echo 'scenario: a file name that usually holds secrets is reported'
 mkdir -p "$root/home/private_dot_aws" "$root/home/dot_aws" "$root/.aws" "$root/docs/.AWS"
+mkdir -p "$root/.config/gh" "$root/.docker" "$root/home/dot_config/private_gh" \
+  "$root/home/private_dot_docker" "$root/home/dot_vscode" \
+  "$root/home/private_dot_config/exact_gh" "$root/home/exact_private_dot_config/exact_private_gh" \
+  "$root/home/dot_config/high" "$root/docs/demo_dot_docker" "$root/docs/demo_dot_vscode"
 sensitive_paths=(
   credentials.json .env.local .env.production.sample home/private_dot_env
   home/dot_env.work.template home/private_dot_env.work.example
@@ -127,12 +131,18 @@ sensitive_paths=(
   home/private_auth.json.tmpl home/credentials.json.tmpl home/private_cookies.json home/signing.key.tmpl
   home/create_private_dot_env home/readonly_dot_env home/modify_dot_env.tmpl
   home/create_private_auth.json home/private_dot_aws/create_private_credentials.tmpl
+  .claude.json .config/gh/hosts.yml .docker/config.json
+  home/private_dot_claude.json.tmpl home/dot_config/private_gh/private_hosts.yml
+  home/private_dot_config/exact_gh/private_hosts.yml home/exact_private_dot_config/exact_private_gh/hosts.yml
+  home/private_dot_docker/config.json home/dot_vscode/argv.json
+  home/private_dot_docker/private_config.json.tmpl home/dot_vscode/private_argv.json.tmpl
 )
 # The scanner covers attribute combinations beyond the common Git ignores.
 source_paths=(
   home/create_private_readonly_dot_env.local home/symlink_dot_env.tmpl
   docs/.ENV.local docs/.env.Example docs/AUTH.JSON.TMPL docs/signing.PEM docs/.AWS/Credentials
   home/Create_Private_DOT_ENV.local
+  home/dot_config/private_gh/create_private_hosts.yml.tmpl
 )
 for path in "${sensitive_paths[@]}" "${source_paths[@]}"; do : > "$root/$path"; done
 if "$scan" "$root" > "$TEST_ROOT/out" 2>&1; then fail 'sensitive file names were skipped'; fi
@@ -141,6 +151,8 @@ for path in "${sensitive_paths[@]}" "${source_paths[@]}"; do
   rm "$root/$path"
 done
 safe_paths=(.env.example home/dot_env.template home/private_dot_env.sample home/create_private_dot_env.example
+  docs/config.json docs/hosts.yml docs/argv.json
+  home/dot_config/high/hosts.yml docs/demo_dot_docker/config.json docs/demo_dot_vscode/argv.json
   home/readonly_dot_env.template home/shared_auth.json docs/create_private_auth.json)
 for path in "${safe_paths[@]}"; do touch "$root/$path"; done
 
@@ -156,7 +168,7 @@ echo 'scenario: ignore rules apply only to untracked file contents'
 git -C "$root" init -q
 mkdir "$root/.vscode"
 cp "$REPO_ROOT/.gitignore" "$root/.gitignore"
-for path in "${sensitive_paths[@]}"; do
+for path in "${sensitive_paths[@]}" home/private_dot_kimi/config.toml home/dot_kimi-code/bin/kimi; do
   git -C "$root" check-ignore -q -- "$path" || fail "Git did not ignore $path"
 done
 for path in "${safe_paths[@]}"; do

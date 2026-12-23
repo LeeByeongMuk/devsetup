@@ -15,6 +15,7 @@ bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
 unset BASH_ENV CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER ZDOTDIR
+unset HOMEBREW_BUNDLE_BREW_SKIP HOMEBREW_BUNDLE_CASK_SKIP HOMEBREW_BUNDLE_MAS_SKIP BUN_INSTALL
 for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
 export HOME="$TEST_ROOT/caller-home"
 mkdir "$HOME"
@@ -23,6 +24,7 @@ clean_path='/usr/bin:/bin:/usr/sbin:/sbin'
 nowhere="$TEST_ROOT/no-homebrew"
 export DEVSETUP_TEST_ARGS="$TEST_ROOT/args"
 has_argument() { grep -Fxq -- "$1" "$DEVSETUP_TEST_ARGS"; }
+has_apps_file() { grep -Eq '^--file=.*/Brewfile\.apps$' "$DEVSETUP_TEST_ARGS"; }
 mode_of() { stat -f '%Lp' "$1"; }
 
 echo 'scenario: help lists the commands and an unknown command fails'
@@ -38,7 +40,13 @@ if "$devsetup" frobnicate > /dev/null 2>&1; then fail 'an unknown command was ac
 echo 'scenario: unsupported apply arguments are rejected before opening the home or state'
 argument_home="$TEST_ROOT/argument-home"
 mkdir "$argument_home"
-if DEVSETUP_HOME="$argument_home" "$devsetup" macos check > /dev/null 2>&1; then fail 'macos accepted another home'; fi
+# defaults ignores HOME, so redirecting both variables is still another home.
+for caller_home in "$HOME" "$argument_home"; do
+  if HOME="$caller_home" DEVSETUP_HOME="$argument_home" "$devsetup" macos check > /dev/null 2> "$TEST_ROOT/error"; then
+    fail 'macos accepted another home'
+  fi
+  grep -Fq "macos only supports the current user's home" "$TEST_ROOT/error" || fail 'macos did not stop at the home check'
+done
 if "$devsetup" macos invalid > /dev/null 2>&1; then fail 'macos accepted an unsupported operation'; fi
 if env DEVSETUP_HOME="$argument_home" XDG_STATE_HOME="$TEST_ROOT/argument-state" CHEZMOI_BIN=/usr/bin/true \
     "$devsetup" apply --dry-run > /dev/null 2> "$TEST_ROOT/error"; then
@@ -74,6 +82,39 @@ for snapshot_state in "$argument_home/.local/state" "$TEST_ROOT/custom-state"; d
   [[ "$(cat "$argument_home/.zshrc")" == 'later edit' ]] || fail 'restore overwrote a later edit'
 done
 
+# Never drive an editor installed on the Mac running these tests.
+export DEVSETUP_APPS_DIR="$TEST_ROOT/System Applications"
+export DEVSETUP_TEST_EXTENSIONS="$TEST_ROOT/extensions"
+export DEVSETUP_TEST_CODE_LOG="$TEST_ROOT/code.log"
+for app in Slack 'Google Chrome' ChatGPT Claude iTerm Docker 'JetBrains Toolbox' WebStorm 'Visual Studio Code'; do
+  mkdir -p "$DEVSETUP_APPS_DIR/$app.app/Contents"
+  touch "$DEVSETUP_APPS_DIR/$app.app/Contents/Info.plist"
+done
+vscode="$DEVSETUP_APPS_DIR/Visual Studio Code.app"
+launcher="$vscode/Contents/Resources/app/bin/code"
+mkdir -p "${launcher%/*}"
+awk -F'"' '/^vscode / {print $2}' "$REPO_ROOT/Brewfile.apps" > "$TEST_ROOT/wanted"
+cp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS"
+export DEVSETUP_TEST_CASKS="$TEST_ROOT/casks"
+sed '/^vscode /d' "$REPO_ROOT/Brewfile.apps" > "$DEVSETUP_TEST_CASKS"
+cat > "$launcher" <<'STUB'
+#!/bin/sh
+set -eu
+echo "$*" >> "$DEVSETUP_TEST_CODE_LOG"
+if [ "$1" = --list-extensions ]; then
+  [ "$2" = --show-versions ] || exit 1
+  [ -z "${DEVSETUP_TEST_LIST_FAIL:-}" ] || exit 1
+  sed 's/$/@1.0.0/' "$DEVSETUP_TEST_EXTENSIONS"
+  exit 0
+fi
+[ -z "${DEVSETUP_TEST_EXTENSION_FAIL:-}" ] || exit 1
+while [ "$#" -gt 0 ]; do
+  [ "$1" = --install-extension ] || exit 1
+  echo "$2" >> "$DEVSETUP_TEST_EXTENSIONS"
+  shift 2
+done
+STUB
+chmod +x "$launcher"
 stub_brew="$TEST_ROOT/stub-brew"
 cat > "$stub_brew" <<'STUB'
 #!/bin/sh
@@ -81,7 +122,19 @@ if [ "$1" = --prefix ]; then echo "${0%/*}/brew-prefix"; exit 0; fi
 printf '%s\n' "$@" > "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "auto-update=${HOMEBREW_NO_AUTO_UPDATE-unset}" >> "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "bin=${PATH%%:*}" >> "$DEVSETUP_TEST_ARGS"
+printf '%s\n' "path=$PATH" >> "$DEVSETUP_TEST_ARGS"
 printf '%s\n' "skip=${HOMEBREW_BUNDLE_CASK_SKIP:-}" >> "$DEVSETUP_TEST_ARGS"
+printf '%s\n' "brew-skip=${HOMEBREW_BUNDLE_BREW_SKIP:-}" >> "$DEVSETUP_TEST_ARGS"
+for last do :; done
+if [ "${last##*/}" = Brewfile.apps ]; then
+  file="${last#--file=}"
+  if grep -q '^vscode ' "$file"; then echo 'Bundle could target another editor' >&2; exit 1; fi
+  cmp "$DEVSETUP_TEST_CASKS" "$file" || exit 1
+  if [ "$2" = install ] && [ -n "${DEVSETUP_TEST_PROVISION_CODE:-}" ]; then
+    mv "$DEVSETUP_TEST_PROVISION_CODE" "$DEVSETUP_APPS_DIR/Visual Studio Code.app" || exit 1
+  fi
+  [ -z "${DEVSETUP_TEST_CASK_FAIL:-}" ] || exit 1
+fi
 if [ "$1" = bundle ] && [ "$2" = install ]; then
   [ -z "${HOMEBREW_BUNDLE_INSTALL_CLEANUP+x}${HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+x}" ] || exit 1
 fi
@@ -90,20 +143,73 @@ STUB
 chmod +x "$stub_brew"
 
 echo 'scenario: package commands select the Brewfile and pass --no-upgrade; check disables auto-update'
-env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check
-for value in bundle check --no-upgrade "--file=$REPO_ROOT/Brewfile" auto-update=1; do
+env PATH="$clean_path" BREW="$stub_brew" HOMEBREW_BUNDLE_BREW_SKIP=bun HOMEBREW_BUNDLE_CASK_SKIP=codex "$devsetup" packages check
+for value in bundle check --no-upgrade "--file=$REPO_ROOT/Brewfile" auto-update=1 skip= brew-skip=; do
   has_argument "$value" || fail "packages check did not pass $value"
 done
-env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages install apps
-for value in bundle install --no-upgrade "--file=$REPO_ROOT/Brewfile.apps" auto-update=unset "bin=$TEST_ROOT/brew-prefix/bin"; do
+env PATH="$clean_path" BREW="$stub_brew" HOMEBREW_BUNDLE_BREW_SKIP=bun "$devsetup" packages install apps
+for value in bundle install --no-upgrade auto-update=unset brew-skip=bun; do
   has_argument "$value" || fail "packages install apps did not pass $value"
 done
+has_apps_file || fail 'packages install apps used the wrong Brewfile'
+grep -Fq "$TEST_ROOT/brew-prefix/bin:$clean_path" "$DEVSETUP_TEST_ARGS" || fail 'Bundle did not get the Homebrew prefix'
 if has_argument check; then fail 'packages install ran a check'; fi
 app_home="$TEST_ROOT/apps-home"
 mkdir -p "$app_home/Applications/WebStorm.app/Contents"
 touch "$app_home/Applications/WebStorm.app/Contents/Info.plist"
+mv "$DEVSETUP_APPS_DIR/WebStorm.app" "$TEST_ROOT/saved-webstorm"
+mv "$launcher" "$launcher.saved"
+if env HOME="$app_home" PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages install apps > "$TEST_ROOT/error" 2>&1; then
+  fail 'a broken VS Code bundle could send extensions to another editor'
+fi
+grep -Fq 'missing its code launcher' "$TEST_ROOT/error" || fail 'missing code launcher was not explained'
+mv "$launcher.saved" "$launcher"
+: > "$DEVSETUP_TEST_CODE_LOG"
 env HOME="$app_home" PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check apps
 grep -q '^skip=.* webstorm' "$DEVSETUP_TEST_ARGS" || fail 'did not recognize Toolbox WebStorm'
+grep -q '^--list-extensions' "$DEVSETUP_TEST_CODE_LOG" || fail 'the installed VS Code launcher was not used'
+mv "$TEST_ROOT/saved-webstorm" "$DEVSETUP_APPS_DIR/WebStorm.app"
+
+echo 'scenario: only the real VS Code launcher may handle extensions, even on the first install'
+mkdir "$TEST_ROOT/other-editors"
+for tool in code cursor codium code-insiders; do
+  printf '%s\n' '#!/bin/sh' 'touch "$DEVSETUP_TEST_CODE_LOG.wrong"' 'exit 1' > "$TEST_ROOT/other-editors/$tool"
+  chmod +x "$TEST_ROOT/other-editors/$tool"
+done
+run_apps() { env PATH="$TEST_ROOT/other-editors:$clean_path" BREW="$stub_brew" "$devsetup" packages "$1" apps; }
+if DEVSETUP_APPS_DIR=. run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'accepted a relative app directory'; fi
+mv "$vscode" "$TEST_ROOT/new-editor"
+: > "$DEVSETUP_TEST_CODE_LOG"
+: > "$DEVSETUP_TEST_EXTENSIONS"
+if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'check accepted an absent editor'; fi
+if DEVSETUP_TEST_CASK_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'missing editor was ignored'; fi
+[[ ! -s "$DEVSETUP_TEST_CODE_LOG" ]] || fail 'looked up extensions before VS Code was available'
+DEVSETUP_TEST_PROVISION_CODE="$TEST_ROOT/new-editor" run_apps install || fail 'new VS Code was not discovered'
+cmp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS" || fail 'new VS Code did not get every extension'
+run_apps install || fail 'repeat installation failed'
+cmp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS" || fail 'repeat install upgraded existing extensions'
+sed '1d' "$TEST_ROOT/wanted" > "$DEVSETUP_TEST_EXTENSIONS"
+if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'missing extension was ignored'; fi
+grep -Fq "$(head -1 "$TEST_ROOT/wanted")" "$TEST_ROOT/error" || fail 'check did not name the missing extension'
+if DEVSETUP_TEST_EXTENSION_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'extension failure was lost'; fi
+if DEVSETUP_TEST_CASK_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'an unrelated cask failure was lost'; fi
+run_apps check || fail 'a cask failure prevented a safe extension install'
+if DEVSETUP_TEST_LIST_FAIL=1 run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'failed extension query was ignored'; fi
+[[ ! -e "$DEVSETUP_TEST_CODE_LOG.wrong" ]] || fail 'an unrelated editor was used'
+cp "$TEST_ROOT/wanted" "$DEVSETUP_TEST_EXTENSIONS"
+
+echo 'scenario: an app must exist even when Bundle reports a successful check'
+custom_apps="$TEST_ROOT/custom apps"
+receipt="$TEST_ROOT/brew-prefix/Caskroom/slack/.metadata"
+mkdir -p "$custom_apps" "$receipt"
+mv "$DEVSETUP_APPS_DIR/Slack.app" "$custom_apps/"
+if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'a receipt hid a missing app'; fi
+grep -Fq 'Slack.app' "$TEST_ROOT/error" || fail 'check did not identify the missing app'
+printf '{"explicit":{"appdir":"%s"},"env":{"appdir":"/unused"}}\n' "$custom_apps" > "$receipt/config.json"
+run_apps check || fail 'the explicit Homebrew app directory was ignored'
+printf '{"env":{"appdir":"%s"}}\n' "$custom_apps" > "$receipt/config.json"
+run_apps check || fail 'the Homebrew app directory from the environment was ignored'
+mv "$custom_apps/Slack.app" "$DEVSETUP_APPS_DIR/"
 env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check optional 2> /dev/null
 has_argument "--file=$REPO_ROOT/Brewfile.optional" || fail 'optional group selected the wrong file'
 : > "$DEVSETUP_TEST_ARGS"
@@ -132,6 +238,10 @@ for config in "$HOME/.homebrew" "$TEST_ROOT/brew-prefix/etc/homebrew" "$TEST_ROO
     [[ ! -s "$DEVSETUP_TEST_ARGS" ]] || fail 'unsafe install reached Bundle'
     echo 'HOMEBREW_BUNDLE_INSTALL_CLEANUP=false' > "$config/brew.env"
     BREW="$stub_brew" "$devsetup" packages install || fail 'rejected disabled cleanup'
+    echo 'HOMEBREW_BUNDLE_BREW_SKIP+=bun' > "$config/brew.env"
+    if BREW="$stub_brew" "$devsetup" packages check > "$TEST_ROOT/error" 2>&1; then fail 'brew.env hid missing tools'; fi
+    grep -Fq "$config/brew.env" "$TEST_ROOT/error" || fail 'missing skip setting location'
+    BREW="$stub_brew" "$devsetup" packages check apps || fail 'an unrelated skip prevented an app check'
   )
   rm "$config/brew.env"
 done
@@ -143,6 +253,18 @@ echo 'HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP=1' > "$user_env"
 if BREW="$stub_brew" "$devsetup" packages install > "$TEST_ROOT/error" 2>&1; then fail 'ignored a redirected brew.env'; fi
 grep -Fq "$user_env" "$TEST_ROOT/error" || fail 'missing redirected cleanup setting location'
 XDG_CONFIG_HOME="$TEST_ROOT/other" BREW="$stub_brew" "$devsetup" packages install || fail 'XDG_CONFIG_HOME lost precedence'
+echo 'HOMEBREW_BUNDLE_CASK_SKIP=slack' > "$user_env"
+for action in check install; do
+  if HOME="$app_home" BREW="$stub_brew" "$devsetup" packages "$action" apps > "$TEST_ROOT/error" 2>&1; then
+    fail "brew.env dropped existing apps during $action"
+  fi
+  grep -Fq "$user_env" "$TEST_ROOT/error" || fail 'missing redirected skip setting location'
+done
+echo 'HOMEBREW_BUNDLE_MAS_SKIP=KakaoTalk' > "$user_env"
+if BREW="$stub_brew" "$devsetup" packages check optional >/dev/null 2>&1; then fail 'brew.env hid an App Store app'; fi
+echo 'HOMEBREW_BUNDLE_CASK_SKIP=co' >> "$prefix_env"
+echo 'HOMEBREW_BUNDLE_CASK_SKIP+=dex' > "$user_env"
+if BREW="$stub_brew" "$devsetup" packages check >/dev/null 2>&1; then fail 'brew.env hid a missing CLI cask'; fi
 rm "$prefix_env" "$user_env"
 
 for setting in 'false\r\n' '0\nHOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+=0\n'; do
@@ -150,6 +272,103 @@ for setting in 'false\r\n' '0\nHOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+=0\n'; do
   if BREW="$stub_brew" "$devsetup" packages install >/dev/null 2>&1; then fail 'accepted ambiguous cleanup value'; fi
 done
 rm "$HOME/.homebrew/brew.env"
+
+echo 'scenario: tools found outside Homebrew are kept unless a person at a terminal asks for another copy'
+tool_home="$TEST_ROOT/tools-home"
+tool_prefix="$TEST_ROOT/brew-prefix"
+mkdir -p "$tool_home/.local/bin" "$tool_home/.bun/bin" "$tool_home/.kimi-code/bin" "$tool_prefix/bin"
+for path in .local/bin/claude .local/bin/herdr .local/bin/mise .local/bin/uv .bun/bin/bun .kimi-code/bin/kimi; do
+  ln -s /usr/bin/true "$tool_home/$path"
+done
+# Homebrew has the uv formula. For codex only a formula stands in for the cask.
+for tool in uv codex; do
+  mkdir -p "$tool_prefix/Cellar/$tool/1/bin"
+  ln -s /usr/bin/true "$tool_prefix/Cellar/$tool/1/bin/$tool"
+  ln -s "../Cellar/$tool/1/bin/$tool" "$tool_prefix/bin/$tool"
+done
+# npm can own a command in the prefix. Homebrew then installs the package
+# without linking it and fails again on every later run.
+ln -s /usr/bin/true "$tool_prefix/bin/eas"
+mkdir "$tool_prefix/Cellar/eas-cli"
+run_tools() { env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_HOME="$tool_home" "$devsetup" packages "$@"; }
+for action in check install; do
+  run_tools "$action" < /dev/null 2> "$TEST_ROOT/error" || fail "packages $action failed with existing tools"
+  # Homebrew already has uv, and devsetup itself runs the mise Homebrew installs.
+  has_argument 'brew-skip= bun eas-cli kimi-code ' && has_argument 'skip= claude-code codex ' || fail "packages $action did not keep the existing tools"
+  grep -Fqx 'Existing claude kept: ~/.local/bin/claude' "$TEST_ROOT/error" || fail "packages $action did not name a kept tool"
+  grep -Fqx "Existing eas kept: $tool_prefix/bin/eas (remove it before installing the Homebrew package)" "$TEST_ROOT/error" ||
+    fail "packages $action did not explain a command that blocks the Homebrew link"
+done
+run_tools check optional < /dev/null 2> /dev/null || fail 'packages check optional failed with an existing tool'
+has_argument 'brew-skip= herdr ' || fail 'packages check optional did not keep the existing tool'
+
+echo 'scenario: package decisions use the same Bun directory and search order as zsh'
+custom_bun="$tool_home/custom bun"
+mkdir -p "$custom_bun/bin"
+for action in check install; do
+  HOME="$tool_home" BUN_INSTALL="$custom_bun" run_tools "$action" </dev/null 2> "$TEST_ROOT/error"
+  has_argument 'brew-skip= eas-cli kimi-code ' || fail "$action kept an inactive ~/.bun/bin/bun"
+done
+ln -s /usr/bin/true "$custom_bun/bin/bun"
+ln -s /usr/bin/true "$tool_home/.local/bin/bun"
+HOME="$tool_home" BUN_INSTALL="$custom_bun" run_tools check 2> "$TEST_ROOT/error"
+grep -Fxq 'Existing bun kept: ~/custom bun/bin/bun' "$TEST_ROOT/error" || fail 'Bun should precede ~/.local/bin'
+rm "$tool_home/.local/bin/bun"
+mv "$tool_home/.bun/bin/bun" "$tool_home/.bun/bin/saved-bun"
+HOME="$tool_home" BUN_INSTALL="$custom_bun" run_tools install </dev/null 2> "$TEST_ROOT/error"
+has_argument 'brew-skip= bun eas-cli kimi-code ' || fail 'custom Bun was scheduled for duplicate installation'
+BUN_INSTALL="$custom_bun" run_tools check 2> "$TEST_ROOT/error"
+has_argument 'brew-skip= eas-cli kimi-code ' || fail 'another home inherited the caller Bun directory'
+mv "$tool_home/.bun/bin/saved-bun" "$tool_home/.bun/bin/bun"
+
+echo 'HOMEBREW_BUNDLE_BREW_SKIP=jq' > "$HOME/.homebrew/brew.env"
+if run_tools install < /dev/null > "$TEST_ROOT/error" 2>&1; then fail 'brew.env dropped existing tools'; fi
+grep -Fq "cannot preserve existing apps or tools; check HOMEBREW_BUNDLE_BREW_SKIP in $HOME/.homebrew/brew.env" "$TEST_ROOT/error" ||
+  fail 'missing tool skip setting location'
+echo 'HOMEBREW_BUNDLE_BREW_SKIP+= jq' > "$HOME/.homebrew/brew.env"
+run_tools install < /dev/null 2> /dev/null || fail 'an appended skip prevented the installation'
+rm "$HOME/.homebrew/brew.env"
+if command -v zsh > /dev/null 2>&1 && zsh -fc 'zmodload zsh/zpty' 2> /dev/null; then
+  # A pseudo-terminal stands in for the person: yes to bun, Return for kimi, no to claude.
+  cat > "$TEST_ROOT/terminal.zsh" <<'ZSH'
+zmodload zsh/zpty || exit 1
+devsetup=$1
+shift
+zpty -b session '"$devsetup" packages install'
+# Poll for up to ten seconds. Without text to wait for, read until the command ends.
+read_until() {
+  local chunk seen=
+  repeat 200; do
+    if zpty -r session chunk; then
+      seen+=$chunk
+      print -rn -- "$chunk"
+      [[ -z $1 || $seen != *"$1" ]] || return 0
+    elif ! zpty -t session; then
+      [[ -z $1 ]]
+      return
+    else
+      sleep 0.05
+    fi
+  done
+  return 1
+}
+for answer in "$@"; do
+  read_until '[y/N] ' || exit 1
+  zpty -w -n session "$answer"$'\n'
+done
+read_until ''
+ZSH
+  env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_HOME="$tool_home" zsh -f "$TEST_ROOT/terminal.zsh" "$devsetup" y '' n \
+    > "$TEST_ROOT/terminal.out" 2>&1 || fail 'packages install did not ask about each existing tool'
+  # The managed shells search the Kimi directory only after Homebrew.
+  for question in 'bun is already installed at ~/.bun/bin/bun and stays first on PATH.' 'kimi is already installed at ~/.kimi-code/bin/kimi.'; do
+    grep -Fq "$question Install the Homebrew package too? [y/N]" "$TEST_ROOT/terminal.out" || fail "the prompt did not say: $question"
+  done
+  has_argument 'brew-skip= eas-cli kimi-code ' && has_argument 'skip= claude-code codex ' || fail 'packages install ignored the answers'
+else
+  echo 'skip: terminal prompt scenario (zsh with zpty is not available)'
+fi
+rm -r "$tool_prefix/bin" "$tool_prefix/Cellar"
 
 echo 'scenario: unsupported platforms stop before setup even with Homebrew installed'
 platform_bin="$TEST_ROOT/platform-bin"
@@ -404,7 +623,7 @@ cmp -s "$TEST_ROOT/zshrc-before" "$home/.zshrc" || fail 'skip changed the existi
 [[ "$(mode_of "$home/.zshrc")" == 600 ]] || fail 'skip changed the mode of .zshrc'
 [[ -L "$home/.zprofile" && "$(readlink "$home/.zprofile")" == profile-source ]] || fail 'skip replaced the linked .zprofile'
 [[ "$(cat "$home/.config/git/ignore")" == '# my own ignore rules' ]] || fail 'skip changed the existing Git ignore file'
-[[ -f "$home/.config/ghostty/config.ghostty" ]] || fail 'skipping conflicts kept apply from adding new files'
+[[ -f "$home/.config/ghostty/config.ghostty" && -f "$home/.config/mise/config.toml" ]] || fail 'skipping conflicts kept apply from adding new files'
 [[ -z "$(run_home backups)" ]] || fail 'apply published an undo backup containing only skipped files'
 
 # Exercise restore of changed files alongside a newly added file.
@@ -1021,14 +1240,26 @@ case "\$1" in
   --version) echo 'Homebrew test' ;;
   --prefix) echo '$prefix' ;;
   bundle)
-    if [ "\$2" = install ]; then printf '%s\n' "\$@" >> "\$DEVSETUP_TEST_ARGS"; fi
+    [ "\$2" != install ] || printf '%s\n' "\$@" >> "\$DEVSETUP_TEST_ARGS"
+    for last do :; done
+    # Homebrew handles Ctrl-C itself and exits with an ordinary status.
+    if [ "\${last##*/}" = "\${DEVSETUP_TEST_INTERRUPTED_BREWFILE:-}" ]; then trap '' INT; kill -INT 0; exit 130; fi
+    [ "\${last##*/}" != "\${DEVSETUP_TEST_FAILING_BREWFILE:-}" ] || exit 1
+    [ -z "\${DEVSETUP_TEST_REQUIRED_SKIP:-}" ] ||
+      case " \${HOMEBREW_BUNDLE_CASK_SKIP:-} " in *" \$DEVSETUP_TEST_REQUIRED_SKIP "*) ;; *) exit 1 ;; esac
+    [ -z "\${DEVSETUP_TEST_REQUIRE_BUN:-}" ] ||
+      case " \${HOMEBREW_BUNDLE_BREW_SKIP:-} " in *" bun "*) ;; *) exit 1 ;; esac
     exit 0 ;;
 esac
 STUB
 cat > "$prefix/bin/git" <<'STUB'
 #!/bin/sh
-[ "$*" = 'lfs install --skip-repo' ] && [ "$HOME" -ef "$PWD" ] || exit 1
-touch "$HOME/lfs-installed"
+[ "$HOME" -ef "$PWD" ] || exit 1
+case "$*" in
+  'config --get-regexp ^filter[.]lfs[.](clean|smudge|process)$') [ -e "$HOME/lfs-configured" ] ;;
+  'lfs install --skip-repo') [ ! -e "$HOME/lfs-broken" ] && touch "${GIT_CONFIG_GLOBAL:-$HOME/lfs-installed}" ;;
+  *) exit 1 ;;
+esac
 STUB
 chmod +x "$prefix/bin/git"
 cat > "$prefix/bin/mise" <<'STUB'
@@ -1071,18 +1302,71 @@ done
 chmod +x "$home"/test-runtimes/*
 chmod +x "$prefix/bin/brew" "$prefix/bin/mise"
 ln -s "$real_chezmoi" "$prefix/bin/chezmoi"
+# Shell checks may resolve these tools, but must never launch an account client.
+# Homebrew links each command from the directory of its package.
+while read -r package tool; do
+  mkdir -p "$prefix/$package/1/bin"
+  printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' 'exit 1' > "$prefix/$package/1/bin/$tool"
+  chmod +x "$prefix/$package/1/bin/$tool"
+  ln -s "../$package/1/bin/$tool" "$prefix/bin/$tool"
+done <<'PACKAGES'
+Cellar/jq jq
+Cellar/ripgrep rg
+Cellar/git-lfs git-lfs
+Cellar/gh gh
+Cellar/bun bun
+Cellar/eas-cli eas
+Cellar/pipx pipx
+Cellar/uv uv
+Cellar/kimi-code kimi
+Caskroom/claude-code claude
+Caskroom/codex codex
+PACKAGES
 run_doctor() {
   env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" "$devsetup" doctor
 }
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor failed on an applied home: $(grep '^error' "$TEST_ROOT/doctor.out" | head -n 3)"
-grep -q '^ok: non-login interactive shell finds chezmoi$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check chezmoi in a non-login shell'
-grep -q '^ok: login shell has ~/.local/bin on PATH once$' "$TEST_ROOT/doctor.out" || fail 'doctor did not check ~/.local/bin'
+mv "$DEVSETUP_APPS_DIR/Slack.app" "$TEST_ROOT/saved-slack"
+if run_doctor > "$TEST_ROOT/missing.out" 2>&1; then fail 'doctor accepted a missing Slack.app'; fi
+grep -Fq 'required apps and extensions are missing' "$TEST_ROOT/missing.out" || fail 'doctor missed the failing group'
+mv "$TEST_ROOT/saved-slack" "$DEVSETUP_APPS_DIR/Slack.app"
+[[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor ran a CLI while checking PATH'
 shell_labels=('login shell' 'non-login interactive shell' 'non-interactive login shell')
+for label in "${shell_labels[@]}"; do
+  grep -Fqx "ok: $label finds Homebrew and all required CLI tools" "$TEST_ROOT/doctor.out" || fail "doctor did not check tools in $label"
+  grep -Fqx "ok: $label has ~/.local/bin on PATH once" "$TEST_ROOT/doctor.out" || fail "doctor did not check ~/.local/bin in $label"
+done
 for tool in node pnpm java javac; do
   for label in "${shell_labels[@]}"; do
     grep -Fxq "ok: $label runs the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool in $label"
   done
 done
+if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without the base packages'; fi
+grep -Fqx 'error: base packages are missing; run ./devsetup packages check base' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing base packages'
+
+echo 'scenario: doctor accepts a tool kept outside Homebrew that every shell finds'
+mkdir -p "$home/.local/bin"
+rm "$prefix/bin/claude"
+cp "$prefix/Caskroom/claude-code/1/bin/claude" "$home/.local/bin/claude"
+env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$home" XDG_STATE_HOME="$home/.local/state" \
+  DEVSETUP_TEST_REQUIRED_SKIP=claude-code "$devsetup" doctor --cli-only > "$TEST_ROOT/doctor.out" 2>&1 ||
+  fail "doctor rejected a kept tool: $(grep '^error' "$TEST_ROOT/doctor.out" | head -n 3)"
+[[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor ran a kept CLI'
+rm "$home/.local/bin/claude"
+ln -s ../Caskroom/claude-code/1/bin/claude "$prefix/bin/claude"
+
+echo 'scenario: Bundle receipts cannot hide unlinked CLI commands or a missing local path'
+mkdir "$home/partial-bin"
+for tool in brew mise chezmoi jq git git-lfs gh pipx uv codex; do ln -s "$prefix/bin/$tool" "$home/partial-bin/$tool"; done
+cat > "$home/.zprofile.local" <<'EOF'
+if [[ ! -o interactive ]]; then path=("$HOME/test-runtimes" "$HOME/partial-bin" /usr/bin /bin); fi
+EOF
+if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor ignored missing CLI tools in a login task'; fi
+for tool in rg bun eas kimi claude; do
+  grep -Fqx "error: non-interactive login shell does not find $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool"
+done
+grep -Fqx 'error: non-interactive login shell has ~/.local/bin on PATH 0 times' "$TEST_ROOT/doctor.out" || fail 'doctor missed a login PATH override'
+rm "$home/.zprofile.local"
 
 echo 'scenario: different shell selections are advisory and aliases of one executable are equivalent'
 mkdir -p "$home/other/test-runtimes"
@@ -1118,19 +1402,71 @@ in_install_home() {
 }
 : > "$DEVSETUP_TEST_ARGS"
 DEVSETUP_TEST_LOCKS="$install_home/.local/state" MISE_DATA_DIR="$TEST_ROOT/caller-only-data" XDG_CONFIG_HOME="$TEST_ROOT/caller-only-config" \
-  in_install_home install < /dev/null > "$TEST_ROOT/install.out"
+  GIT_CONFIG_GLOBAL="$TEST_ROOT/caller-only-gitconfig" in_install_home install < /dev/null > "$TEST_ROOT/install.out"
 has_argument "--file=$REPO_ROOT/Brewfile" || fail 'install did not request the base package group'
-has_argument "--file=$REPO_ROOT/Brewfile.apps" || fail 'install missed required apps'
+has_apps_file || fail 'install missed required apps'
 if has_argument "--file=$REPO_ROOT/Brewfile.optional"; then fail 'install included optional apps'; fi
-grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'CLI-only install did not complete doctor'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'full install did not complete doctor'
 [[ -f "$install_home/lfs-installed" ]] || fail 'missed Git LFS setup in the target home'
+[[ -f "$install_home/mise-installed" ]] || fail 'full install did not install the runtimes'
 grep -Fqx 'ok: required apps and extensions are installed' "$TEST_ROOT/install.out" || fail 'doctor missed required apps'
 : > "$DEVSETUP_TEST_ARGS"
 in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out"
-if has_argument "--file=$REPO_ROOT/Brewfile.apps" || grep -q 'required apps and extensions' "$TEST_ROOT/install.out"; then
+if has_apps_file || grep -q 'required apps and extensions' "$TEST_ROOT/install.out"; then
   fail '--cli-only included the apps group'
 fi
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'CLI-only install did not complete doctor'
+
+echo 'scenario: install and doctor honor BUN_INSTALL from the target home'
+mkdir -p "$install_home/custom bun/bin"
+mv "$prefix/bin/bun" "$prefix/bin/saved-bun"
+ln -s /usr/bin/true "$install_home/custom bun/bin/bun"
+printf '%s\n' 'print -n startup' 'export BUN_INSTALL="$HOME/custom bun"' > "$install_home/.zshenv"
+for action in install doctor; do
+  DEVSETUP_TEST_REQUIRE_BUN=1 BUN_INSTALL="$TEST_ROOT/caller-only" in_install_home "$action" --cli-only \
+    </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail "$action did not find the target home's custom Bun"
+done
+rm "$install_home/.zshenv"
+mv "$prefix/bin/saved-bun" "$prefix/bin/bun"
+
+echo 'scenario: install finishes the other steps and doctor after one step fails'
+rm "$install_home/mise-installed"
+if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile.apps in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1; then
+  fail 'install reported success after the app installation failed'
+fi
+[[ -f "$install_home/mise-installed" ]] || fail 'a failed app installation held back the runtimes'
+grep -Fqx 'error: required apps and extensions are missing; run ./devsetup packages check apps' "$TEST_ROOT/install.out" ||
+  fail 'doctor did not follow a failed app installation'
+# The stub mise fails without node, as an outdated mise can for one runtime.
+mv "$install_home/test-runtimes/node" "$install_home/hidden-node"
+: > "$DEVSETUP_TEST_ARGS"
+if in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without the runtimes'; fi
+has_apps_file || fail 'failed runtimes held back the apps'
+grep -Fq 'brew upgrade mise' "$TEST_ROOT/install.out" || fail 'install did not explain the failed runtimes'
+grep -Fq 'error: login shell could not run the mise-managed node' "$TEST_ROOT/install.out" || fail 'doctor did not follow the failed runtimes'
+mv "$install_home/hidden-node" "$install_home/test-runtimes/node"
+touch "$install_home/lfs-broken"
+if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without Git LFS'; fi
+grep -Fqx 'error: Git LFS was not set up; run git lfs install --skip-repo' "$TEST_ROOT/install.out" || fail 'install did not explain the Git LFS failure'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'a Git LFS failure held back the later steps'
+rm "$install_home/lfs-broken"
+
+echo 'scenario: install leaves Git LFS filters that are already set'
+rm "$install_home/lfs-installed"
+touch "$install_home/lfs-configured"
+in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with existing Git LFS filters'
+[[ ! -e "$install_home/lfs-installed" ]] || fail 'install replaced the existing Git LFS filters'
+rm "$install_home/lfs-configured"
+
+echo 'scenario: Ctrl-C ends the installation instead of moving on to the next step'
+code=0
+# A test started in the background would otherwise pass on an ignored signal.
+env PATH="$clean_path" HOMEBREW_PREFIX="$prefix" DEVSETUP_HOME="$install_home" XDG_STATE_HOME="$install_home/.local/state" \
+  DEVSETUP_TEST_INTERRUPTED_BREWFILE=Brewfile.apps \
+  /usr/bin/perl -e '$SIG{INT} = "DEFAULT"; setpgrp or die $!; exec @ARGV or die $!' "$devsetup" install \
+  < /dev/null > "$TEST_ROOT/install.out" 2>&1 || code=$?
+[[ "$code" == 130 ]] || fail "install ended with $code after Ctrl-C"
+if grep -Fq 'ok: base packages are installed' "$TEST_ROOT/install.out"; then fail 'install went on after Ctrl-C'; fi
 
 echo 'scenario: install and doctor ignore startup output and return home past a cd alias'
 cat > "$install_home/.zshenv" <<'EOF'
@@ -1210,7 +1546,9 @@ touch "$install_home/mise.toml"
 HOME="$install_home" XDG_DATA_HOME="$install_home/custom data" MISE_CONFIG_DIR="$install_home/custom config" \
   MISE_IGNORED_CONFIG_PATHS="$install_home/mise.toml" MISE_NODE_VERSION=caller-version MISE_PYTHON_VERSION=caller-version \
   MISE_ENV=caller-profile MISE_PROFILE=caller-profile MISE_ENVIRONMENT=caller-profile \
+  GIT_CONFIG_GLOBAL="$install_home/custom-gitconfig" \
   in_install_home install < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install or doctor ignored custom mise directories'
+[[ -f "$install_home/custom-gitconfig" ]] || fail 'Git LFS setup ignored the current global Git config'
 if grep -Fq 'Note: login shells select' "$TEST_ROOT/install.out"; then fail 'install reported a caller override as login-only'; fi
 rm "$install_home/mise.toml"
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'doctor did not complete with custom directories'
