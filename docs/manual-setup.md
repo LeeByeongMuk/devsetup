@@ -13,7 +13,9 @@
 
 언어는 [Configure Display Language](https://code.visualstudio.com/docs/configure/locales)에서 한국어로 바꾸고 다시 시작하세요. 아이콘은 [Preferences: File Icon Theme](https://code.visualstudio.com/docs/configure/themes#_file-icon-themes)에서 `vscode-icons`를 선택합니다.
 
-**확장이 빠졌다면** `./devsetup packages check apps`로 누락된 항목을 확인하고 `./devsetup packages install apps`를 실행하세요. 앱 설치가 끝나면 `Visual Studio Code.app` 안의 [명령줄 도구](https://code.visualstudio.com/docs/configure/command-line#_working-with-extensions)로 [필수 확장](../Brewfile.apps) 중 빠진 것만 설치합니다. Cursor나 VSCodium이 있어도 확장은 VS Code에만 설치합니다.
+**단축키가 동작하지 않으면** 탐색기에서 파일이나 폴더를 선택하고 이름 입력을 마친 뒤 다시 누르세요. 기존 `keybindings.json`을 유지한 경우 위 원본에서 `explorer.newFile`과 `explorer.newFolder` 항목을 `when` 조건까지 함께 옮기세요.
+
+**확장이 빠졌다면** `./devsetup packages check apps`로 누락된 항목을 확인하고 `./devsetup packages install apps`를 실행하세요. 앱 설치가 끝나면 `Visual Studio Code.app` 안의 [명령줄 도구](https://code.visualstudio.com/docs/configure/command-line#_working-with-extensions)로 [필수 확장](../Brewfile.apps) 중 빠진 것만 설치합니다. 원격 터미널에 연결돼 있거나 Cursor와 VSCodium이 함께 설치돼 있어도 명령을 실행한 Mac의 VS Code만 대상으로 합니다.
 
 기본 위치에 설치한 VS Code의 확장 목록은 아래 명령으로 비교하세요. 다른 위치에 설치했다면 두 번째 줄의 앱 경로를 바꾸세요.
 

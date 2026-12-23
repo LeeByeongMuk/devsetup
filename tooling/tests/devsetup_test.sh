@@ -15,7 +15,7 @@ bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
 unset BASH_ENV CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER ZDOTDIR
-unset HOMEBREW_BUNDLE_BREW_SKIP HOMEBREW_BUNDLE_CASK_SKIP HOMEBREW_BUNDLE_MAS_SKIP BUN_INSTALL
+unset HOMEBREW_BUNDLE_BREW_SKIP HOMEBREW_BUNDLE_CASK_SKIP HOMEBREW_BUNDLE_MAS_SKIP BUN_INSTALL VSCODE_IPC_HOOK_CLI
 for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
 export HOME="$TEST_ROOT/caller-home"
 mkdir "$HOME"
@@ -100,6 +100,8 @@ sed '/^vscode /d' "$REPO_ROOT/Brewfile.apps" > "$DEVSETUP_TEST_CASKS"
 cat > "$launcher" <<'STUB'
 #!/bin/sh
 set -eu
+# The macOS launcher can delegate to a remote CLI in a remote terminal.
+if [ -n "${VSCODE_IPC_HOOK_CLI:-}" ]; then exec code "$@"; fi
 echo "$*" >> "$DEVSETUP_TEST_CODE_LOG"
 if [ "$1" = --list-extensions ]; then
   [ "$2" = --show-versions ] || exit 1
@@ -176,7 +178,10 @@ for tool in code cursor codium code-insiders; do
   printf '%s\n' '#!/bin/sh' 'touch "$DEVSETUP_TEST_CODE_LOG.wrong"' 'exit 1' > "$TEST_ROOT/other-editors/$tool"
   chmod +x "$TEST_ROOT/other-editors/$tool"
 done
-run_apps() { env PATH="$TEST_ROOT/other-editors:$clean_path" BREW="$stub_brew" "$devsetup" packages "$1" apps; }
+run_apps() {
+  env PATH="$TEST_ROOT/other-editors:$clean_path" VSCODE_IPC_HOOK_CLI="$TEST_ROOT/remote.sock" \
+    BREW="$stub_brew" "$devsetup" packages "$1" apps
+}
 if DEVSETUP_APPS_DIR=. run_apps install > "$TEST_ROOT/error" 2>&1; then fail 'accepted a relative app directory'; fi
 mv "$vscode" "$TEST_ROOT/new-editor"
 : > "$DEVSETUP_TEST_CODE_LOG"
