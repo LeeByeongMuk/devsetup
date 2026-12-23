@@ -13,14 +13,14 @@
 
 언어는 [Configure Display Language](https://code.visualstudio.com/docs/configure/locales)에서 한국어로 바꾸고 다시 시작하세요. 아이콘은 [Preferences: File Icon Theme](https://code.visualstudio.com/docs/configure/themes#_file-icon-themes)에서 `vscode-icons`를 선택합니다.
 
-**확장이 빠졌다면** `./devsetup packages check apps`를 실행하세요. [필수 확장](../Brewfile.apps)과 [현재 프로필](https://code.visualstudio.com/docs/configure/command-line#_working-with-extensions)의 목록도 비교할 수 있습니다.
+**확장이 빠졌다면** `./devsetup packages check apps`로 누락된 항목을 확인하고 `./devsetup packages install apps`를 실행하세요. 앱 설치가 끝나면 `Visual Studio Code.app` 안의 [명령줄 도구](https://code.visualstudio.com/docs/configure/command-line#_working-with-extensions)로 [필수 확장](../Brewfile.apps) 중 빠진 것만 설치합니다. Cursor나 VSCodium이 있어도 확장은 VS Code에만 설치합니다.
+
+기본 위치에 설치한 VS Code의 확장 목록은 아래 명령으로 비교하세요. 다른 위치에 설치했다면 두 번째 줄의 앱 경로를 바꾸세요.
 
 ```sh
 awk -F'"' '/^vscode / {print $2}' Brewfile.apps | sort
-code --list-extensions | sort
+"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --list-extensions | sort
 ```
-
-`code`를 찾지 못하면 VS Code의 [명령줄 설정](https://code.visualstudio.com/docs/configure/command-line)을 확인하세요. Cursor나 VSCodium도 설치했다면 [Homebrew가 찾은 편집기](https://github.com/Homebrew/brew/blob/main/Library/Homebrew/bundle/extensions/vscode_extension.rb)를 확인한 뒤 `./devsetup packages install apps`를 다시 실행하세요.
 
 ## Ghostty
 
@@ -79,6 +79,10 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 
 [로그인 셸](../home/dot_zprofile)은 `~/.zprofile`에서 Homebrew와 mise 경로를 준비합니다. [대화형 셸](../home/dot_zshrc)은 `~/.zshrc`에서 Bun 자동 완성과 mise를 활성화합니다. 두 셸 모두 기존 Bun, Kimi, Toolbox 경로를 인식합니다.
 
+Bun의 실행 폴더는 `$BUN_INSTALL/bin`이며 기본값은 `~/.bun/bin`입니다. 셸은 이 폴더를 `~/.local/bin`보다 먼저 검색합니다. 경로를 바꿨다면 `~/.zshenv`에서 `BUN_INSTALL`을 `export`한 뒤 새 터미널을 여세요.
+
+`install`과 `doctor`는 대상 홈의 `.zshenv`를 읽습니다. `packages`만 실행하면 시작 파일을 읽지 않고 현재 환경의 값을 사용합니다. `DEVSETUP_HOME`으로 다른 홈을 지정하면 현재 셸의 `BUN_INSTALL`은 전달하지 않습니다.
+
 ### 터미널과 IDE의 버전이 다를 때
 
 1. `./devsetup doctor`로 대화형 로그인 셸, 비로그인 대화형 셸, 비대화형 로그인 셸의 차이를 확인하세요. `zsh -lc`는 [`~/.zshrc`를 읽지 않습니다](https://zsh.sourceforge.io/Doc/Release/Files.html). `ZDOTDIR`을 지정했다면 그 폴더의 시작 파일에서 홈의 설정을 불러오세요.
@@ -99,7 +103,8 @@ devsetup은 `~/.config/git/ignore`와 `~/.config/ghostty/`의 설정과 테마�
 - **`Bundle cleanup settings` 오류** — 다른 그룹의 패키지가 삭제되지 않도록 설치를 중단합니다. 표시된 [brew.env](https://docs.brew.sh/Manpage#environment)에서 `HOMEBREW_BUNDLE_INSTALL_CLEANUP`과 `HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP`을 확인하세요.
 - **`cannot preserve existing apps or tools` 오류** — 표시된 brew.env가 건너뛸 목록을 새 값으로 바꿔서, 유지하려던 앱이나 도구가 다시 설치될 수 있을 때 중단합니다. 오류에 나온 `HOMEBREW_BUNDLE_CASK_SKIP` 또는 `HOMEBREW_BUNDLE_BREW_SKIP` 줄을 지우거나 `+=`로 바꿔 값을 덧붙이세요.
 - **`Bundle skip settings hide packages` 오류** — `packages check`와 `doctor`는 건너뛰도록 설정한 패키지도 필수 항목으로 확인합니다. 표시된 brew.env의 건너뛸 목록에서 해당 패키지를 빼세요.
-- **`VS Code is missing its code launcher` 오류** — 확장이 다른 편집기에 설치되지 않도록 중단합니다. VS Code를 다시 설치한 뒤 `./devsetup packages install apps`를 실행하세요.
+- **`missing app bundles` 오류** — Homebrew에 설치 기록이 있어도 실제 앱이 없으면 검사에 실패합니다. 삭제된 앱은 휴지통에서 복원하거나 해당 앱만 다시 설치하세요. Homebrew의 `--appdir`로 지정한 폴더는 자동으로 확인합니다. 앱을 직접 다른 폴더에 모아 뒀다면 `DEVSETUP_APPS_DIR="/Volumes/Work/Apps" ./devsetup packages check apps`처럼 경로를 지정하세요. 이 값은 `/Applications` 대신 검색할 폴더만 바꿉니다.
+- **`VS Code is missing its code launcher` 오류** — VS Code를 다시 설치한 뒤 `./devsetup packages install apps`를 실행하세요.
 - **기존 도구를 Homebrew 패키지로 바꿀 때** — 기존 도구를 지우고 `./devsetup packages install`을 다시 실행하세요. npm으로 Homebrew의 `bin`에 설치한 EAS CLI는 `npm uninstall -g --prefix "$(brew --prefix)" eas-cli`로 지웁니다.
 - **`doctor`의 `does not find` 오류** — 표시된 셸이 필수 명령을 찾지 못했습니다. `./devsetup packages check`로 설치 여부를 확인하고, 설치되어 있다면 [셸과 설정 경로](#셸과-설정-경로)에서 PATH를 확인하세요.
 - **`doctor`의 JDK 검사 실패** — 홈에서 `mise which java`와 `mise which javac`가 같은 JDK의 `bin`을 가리키는지 확인하세요. [mise JDK 설정](https://mise.jdx.dev/lang/java.html)

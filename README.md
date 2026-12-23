@@ -33,11 +33,11 @@ Claude Code는 명령줄 도구로, Docker는 데스크톱 앱으로 설치합�
 - [Xcode와 egasu](docs/manual-setup.md#앱과-계정) — 각각 App Store와 정식 릴리스의 DMG에서 직접 설치합니다.
 - [macOS 설정](docs/manual-setup.md#macos) — 다크 모드, Dock, Finder, 한영 입력 소스는 `./devsetup macos apply`를 실행할 때만 바뀝니다.
 
-기존 앱은 `/Applications`와 `~/Applications`에서 찾습니다. Toolbox로 설치한 WebStorm도 유지합니다. **로그인 정보, 채팅 기록, Chrome 프로필은 옮기지 않습니다.**
+기존 앱은 `/Applications`, `~/Applications`, Homebrew가 기록한 [사용자 지정 설치 폴더](docs/manual-setup.md#설치-문제-해결)에서 찾습니다. Toolbox로 설치한 WebStorm도 유지합니다. **로그인 정보, 채팅 기록, Chrome 프로필은 옮기지 않습니다.**
 
 Homebrew 밖에서 설치한 명령줄 도구도 그대로 둡니다. devsetup이 직접 실행하는 chezmoi, Git, Git LFS, mise는 항상 Homebrew로 설치합니다.
 
-- `~/.local/bin`, `~/.bun/bin`, `~/.kimi-code/bin`에 있는 도구 — 터미널에서 설치할 때 Homebrew 패키지도 설치할지 묻습니다. Enter를 누르면 기존 도구만 유지합니다. 질문에 `stays first on PATH`가 있으면 `y`를 입력해도 기존 도구가 먼저 실행됩니다.
+- [Bun의 실행 폴더](docs/manual-setup.md#셸과-설정-경로) (기본값 `~/.bun/bin`), `~/.local/bin`, `~/.kimi-code/bin`에 있는 도구 — 터미널에서 설치할 때 Homebrew 패키지도 설치할지 묻습니다. Enter를 누르면 기존 도구만 유지합니다. 질문에 `stays first on PATH`가 있으면 `y`를 입력해도 기존 도구가 먼저 실행됩니다.
 - 다른 방법으로 Homebrew의 `bin`에 넣은 명령 — 예를 들어 Homebrew의 npm으로 전역 설치한 EAS CLI입니다. Homebrew 패키지와 충돌하므로 묻지 않고 유지합니다. [Homebrew 패키지로 바꾸기](docs/manual-setup.md#설치-문제-해결)
 
 ## 빠른 시작
