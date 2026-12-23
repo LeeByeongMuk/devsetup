@@ -15,7 +15,7 @@ bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
 unset BASH_ENV CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER ZDOTDIR
-unset HOMEBREW_BUNDLE_BREW_SKIP HOMEBREW_BUNDLE_CASK_SKIP HOMEBREW_BUNDLE_MAS_SKIP
+unset HOMEBREW_BUNDLE_BREW_SKIP HOMEBREW_BUNDLE_CASK_SKIP HOMEBREW_BUNDLE_MAS_SKIP BUN_INSTALL
 for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
 export HOME="$TEST_ROOT/caller-home"
 mkdir "$HOME"
@@ -207,6 +207,26 @@ for action in check install; do
 done
 run_tools check optional < /dev/null 2> /dev/null || fail 'packages check optional failed with an existing tool'
 has_argument 'brew-skip= herdr ' || fail 'packages check optional did not keep the existing tool'
+
+echo 'scenario: package decisions use the same Bun directory and search order as zsh'
+custom_bun="$tool_home/custom bun"
+mkdir -p "$custom_bun/bin"
+for action in check install; do
+  HOME="$tool_home" BUN_INSTALL="$custom_bun" run_tools "$action" </dev/null 2> "$TEST_ROOT/error"
+  has_argument 'brew-skip= eas-cli kimi-code ' || fail "$action kept an inactive ~/.bun/bin/bun"
+done
+ln -s /usr/bin/true "$custom_bun/bin/bun"
+ln -s /usr/bin/true "$tool_home/.local/bin/bun"
+HOME="$tool_home" BUN_INSTALL="$custom_bun" run_tools check 2> "$TEST_ROOT/error"
+grep -Fxq 'Existing bun kept: ~/custom bun/bin/bun' "$TEST_ROOT/error" || fail 'Bun should precede ~/.local/bin'
+rm "$tool_home/.local/bin/bun"
+mv "$tool_home/.bun/bin/bun" "$tool_home/.bun/bin/saved-bun"
+HOME="$tool_home" BUN_INSTALL="$custom_bun" run_tools install </dev/null 2> "$TEST_ROOT/error"
+has_argument 'brew-skip= bun eas-cli kimi-code ' || fail 'custom Bun was scheduled for duplicate installation'
+BUN_INSTALL="$custom_bun" run_tools check 2> "$TEST_ROOT/error"
+has_argument 'brew-skip= eas-cli kimi-code ' || fail 'another home inherited the caller Bun directory'
+mv "$tool_home/.bun/bin/saved-bun" "$tool_home/.bun/bin/bun"
+
 echo 'HOMEBREW_BUNDLE_BREW_SKIP=jq' > "$HOME/.homebrew/brew.env"
 if run_tools install < /dev/null > "$TEST_ROOT/error" 2>&1; then fail 'brew.env dropped existing tools'; fi
 grep -Fq "cannot preserve existing apps or tools; check HOMEBREW_BUNDLE_BREW_SKIP in $HOME/.homebrew/brew.env" "$TEST_ROOT/error" ||
@@ -1133,6 +1153,8 @@ case "\$1" in
     [ "\${last##*/}" != "\${DEVSETUP_TEST_FAILING_BREWFILE:-}" ] || exit 1
     [ -z "\${DEVSETUP_TEST_REQUIRED_SKIP:-}" ] ||
       case " \${HOMEBREW_BUNDLE_CASK_SKIP:-} " in *" \$DEVSETUP_TEST_REQUIRED_SKIP "*) ;; *) exit 1 ;; esac
+    [ -z "\${DEVSETUP_TEST_REQUIRE_BUN:-}" ] ||
+      case " \${HOMEBREW_BUNDLE_BREW_SKIP:-} " in *" bun "*) ;; *) exit 1 ;; esac
     exit 0 ;;
 esac
 STUB
@@ -1296,6 +1318,18 @@ if has_argument "--file=$REPO_ROOT/Brewfile.apps" || grep -q 'required apps and 
   fail '--cli-only included the apps group'
 fi
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'CLI-only install did not complete doctor'
+
+echo 'scenario: install and doctor honor BUN_INSTALL from the target home'
+mkdir -p "$install_home/custom bun/bin"
+mv "$prefix/bin/bun" "$prefix/bin/saved-bun"
+ln -s /usr/bin/true "$install_home/custom bun/bin/bun"
+printf '%s\n' 'print -n startup' 'export BUN_INSTALL="$HOME/custom bun"' > "$install_home/.zshenv"
+for action in install doctor; do
+  DEVSETUP_TEST_REQUIRE_BUN=1 BUN_INSTALL="$TEST_ROOT/caller-only" in_install_home "$action" --cli-only \
+    </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail "$action did not find the target home's custom Bun"
+done
+rm "$install_home/.zshenv"
+mv "$prefix/bin/saved-bun" "$prefix/bin/bun"
 
 echo 'scenario: install finishes the other steps and doctor after one step fails'
 rm "$install_home/mise-installed"

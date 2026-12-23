@@ -214,7 +214,17 @@ cli_tools() {
 # Leave a tool in place when the managed shells already find a copy that
 # Homebrew did not install.
 keep_tools() {
-  local home="${DEVSETUP_HOME:-$HOME}" kind name tool store path first answer
+  local home="${DEVSETUP_HOME:-$HOME}" kind name tool store path display first answer bun
+  # Package-only commands never run startup files. Install and doctor already
+  # use the target's .zshenv, which may override the caller's Bun location.
+  if [[ "$command_name" == packages ]]; then
+    bun="$home/.bun"
+    if [[ "$home" -ef "$HOME" ]]; then bun="${BUN_INSTALL:-$bun}"; fi
+  else
+    bun="$(run_in_target_home -i PATH="$CLEAN_PATH" /bin/zsh -c \
+      'builtin print -r -- "${BUN_INSTALL:-$HOME/.bun}" >&3' 3>&1 >/dev/null </dev/null)" || fail 'could not resolve BUN_INSTALL'
+    [[ -n "$bun" ]] || fail 'could not resolve BUN_INSTALL; check .zshenv'
+  fi
   while read -r kind name tool <&3; do
     # devsetup runs these itself and relies on the versions Homebrew ships.
     case "$tool" in chezmoi|git|git-lfs|mise) continue ;; esac
@@ -226,21 +236,23 @@ keep_tools() {
       # Homebrew never links over another file, so there is no choice to offer.
       echo "Existing $tool kept: $path (remove it before installing the Homebrew package)" >&2
     else
-      for path in "$home/.local/bin/$tool" "$home/.bun/bin/$tool" "$home/.kimi-code/bin/$tool" ''; do
+      for path in "${bun%/}/bin/$tool" "$home/.local/bin/$tool" "$home/.kimi-code/bin/$tool" ''; do
         [[ ! -f "$path" || ! -x "$path" ]] || break
       done
       [[ -n "$path" ]] || continue
+      display="$path"
+      if [[ "$path" == "$home/"* ]]; then display="~${path#"$home"}"; fi
       # Only a person at a terminal can choose. Piped input belongs to apply.
       if [[ "$action" == install && -t 0 && -t 2 ]]; then
         # The managed shells put the Kimi directory after Homebrew.
         first=' and stays first on PATH'
         [[ "$path" != "$home/.kimi-code/"* ]] || first=''
-        printf '%s is already installed at ~%s%s. Install the Homebrew package too? [y/N] ' \
-          "$tool" "${path#"$home"}" "$first" >&2
+        printf '%s is already installed at %s%s. Install the Homebrew package too? [y/N] ' \
+          "$tool" "$display" "$first" >&2
         IFS= read -r answer || answer=''
         case "$answer" in [yY]|[yY][eE][sS]) continue ;; esac
       else
-        echo "Existing $tool kept: ~${path#"$home"}" >&2
+        echo "Existing $tool kept: $display" >&2
       fi
     fi
     if [[ "$kind" == brew ]]; then kept_brew+="$name "; else kept_cask+="$name "; fi
@@ -263,7 +275,7 @@ cmd_packages() {
   fi
   # Bundle locates editor commands like code on the caller's PATH.
   export PATH="$prefix/bin:$PATH"
-  keep_tools
+  if [[ "$group" != apps ]]; then keep_tools; fi
   if [[ "$group" == apps ]]; then
     keep_app slack Slack
     keep_app google-chrome "Google Chrome"
@@ -859,6 +871,7 @@ run_in_target_home() (
     if [[ -n "${HOMEBREW_PREFIX:-}" ]]; then environment+=("HOMEBREW_PREFIX=$HOMEBREW_PREFIX"); fi
     if [[ "$destination" -ef "$HOME" ]]; then
       if [[ -n "${ZDOTDIR+x}" ]]; then environment+=("ZDOTDIR=$ZDOTDIR"); fi
+      if [[ -n "${BUN_INSTALL:-}" ]]; then environment+=("BUN_INSTALL=$BUN_INSTALL"); fi
       # Keep the same config search paths when starting with a fresh PATH.
       for name in ${!XDG_@} ${!MISE_@} ${!GIT_CONFIG_GLOBAL@}; do
         case "$name" in
@@ -879,7 +892,7 @@ run_in_target_home() (
     for name in ${!__MISE_@}; do unset "$name"; done
     if [[ ! "$destination" -ef "$HOME" ]]; then
       # A separate target home must not install into the invoking user's store.
-      unset ZDOTDIR
+      unset ZDOTDIR BUN_INSTALL
       for name in ${!XDG_@} ${!MISE_@}; do unset "$name"; done
     fi
   fi
