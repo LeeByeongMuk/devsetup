@@ -1154,6 +1154,28 @@ cmd_doctor() {
   echo "All doctor checks passed."
 }
 
+# Read the target login settings, including an exported GIT_CONFIG_GLOBAL.
+# A filter scoped to the home checkout will not apply to other repositories.
+setup_git_lfs() {
+  local ready git_path="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH"
+  ready="$(run_in_target_home -i PATH="$git_path" /bin/zsh -lc '
+    builtin cd -q -- "$HOME" || exit 1
+    export PATH="$1"
+    has_shared_filter() {
+      local filters result=0
+      filters="$(command git config --show-scope --name-only --get-regexp "^filter[.]lfs[.](clean|smudge|process)$")" || result=$?
+      (( result <= 1 )) || exit "$result"
+      /usr/bin/grep -Eq "^(global|system)[[:space:]]" <<< "$filters"
+    }
+    if ! has_shared_filter; then
+      command git lfs install --skip-repo || exit 1
+      has_shared_filter || exit 1
+    fi
+    builtin print -r -- ready >&3
+  ' devsetup "$git_path" 3>&1 >/dev/null </dev/null)" || return 1
+  [[ "$ready" == ready ]]
+}
+
 cmd_install() {
   local mise kept_paths='' failed=0
   step_failed() { echo "error: $*" >&2; failed=1; }
@@ -1162,9 +1184,7 @@ cmd_install() {
   ( cmd_packages install )
   # Configure LFS filters without touching this checkout's hooks or Git identity.
   # Existing filters are the user's choice, for example with --skip-smudge.
-  run_in_target_home -i PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" /bin/sh -c '
-    git config --get-regexp "^filter[.]lfs[.](clean|smudge|process)$" >/dev/null || exec git lfs install --skip-repo
-  ' || step_failed "Git LFS was not set up; run git lfs install --skip-repo"
+  setup_git_lfs || step_failed "Git LFS was not set up; run git lfs install --skip-repo"
   cmd_apply kept_paths
   release_home_lock
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"

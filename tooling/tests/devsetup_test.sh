@@ -1295,9 +1295,14 @@ STUB
 cat > "$prefix/bin/git" <<'STUB'
 #!/bin/sh
 [ "$HOME" -ef "$PWD" ] || exit 1
+export GIT_CONFIG_NOSYSTEM=1
 case "$*" in
-  'config --get-regexp ^filter[.]lfs[.](clean|smudge|process)$') [ -e "$HOME/lfs-configured" ] ;;
-  'lfs install --skip-repo') [ ! -e "$HOME/lfs-broken" ] && touch "${GIT_CONFIG_GLOBAL:-$HOME/lfs-installed}" ;;
+  config\ *) exec /usr/bin/git "$@" ;;
+  'lfs install --skip-repo')
+    [ ! -e "$HOME/lfs-broken" ] || exit 1
+    touch "$HOME/lfs-installed" || exit 1
+    [ ! -e "$HOME/lfs-no-write" ] || exit 0
+    /usr/bin/git config --global filter.lfs.process synthetic ;;
   *) exit 1 ;;
 esac
 STUB
@@ -1485,18 +1490,37 @@ has_apps_file || fail 'failed runtimes held back the apps'
 grep -Fq 'brew upgrade mise' "$TEST_ROOT/install.out" || fail 'install did not explain the failed runtimes'
 grep -Fq 'error: login shell could not run the mise-managed node' "$TEST_ROOT/install.out" || fail 'doctor did not follow the failed runtimes'
 mv "$install_home/hidden-node" "$install_home/test-runtimes/node"
+target_git() {
+  env -i PATH="$clean_path" HOME="$install_home" GIT_CONFIG_NOSYSTEM=1 /usr/bin/git -C "$install_home" "$@"
+}
+target_git config --global --unset filter.lfs.process
 touch "$install_home/lfs-broken"
 if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without Git LFS'; fi
 grep -Fqx 'error: Git LFS was not set up; run git lfs install --skip-repo' "$TEST_ROOT/install.out" || fail 'install did not explain the Git LFS failure'
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'a Git LFS failure held back the later steps'
 rm "$install_home/lfs-broken"
+touch "$install_home/lfs-no-write"
+if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install did not verify Git LFS filters'; fi
+grep -Fq 'Git LFS was not set up' "$TEST_ROOT/install.out" || fail 'install missed a silent Git LFS failure'
+rm "$install_home/lfs-no-write"
 
 echo 'scenario: install leaves Git LFS filters that are already set'
 rm "$install_home/lfs-installed"
-touch "$install_home/lfs-configured"
+target_git config --global filter.lfs.smudge kept
 in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with existing Git LFS filters'
 [[ ! -e "$install_home/lfs-installed" ]] || fail 'install replaced the existing Git LFS filters'
-rm "$install_home/lfs-configured"
+target_git config --global --unset filter.lfs.smudge
+
+echo 'scenario: a home repository cannot mask missing global LFS setup in the target login shell'
+target_git init -q --template=
+target_git config --local filter.lfs.process local-only
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/login gitconfig"' > "$install_home/.zshenv"
+in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed in a Git checkout'
+[[ "$(target_git config --file "$install_home/login gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'install did not configure LFS in the login shell Git config'
+[[ "$(target_git config --local --get filter.lfs.process)" == local-only ]] || fail 'install replaced the local LFS filter'
+[[ ! -e "$TEST_ROOT/caller-only-gitconfig" ]] || fail 'install wrote the caller Git config'
+rm "$install_home/.zshenv"
 
 echo 'scenario: Ctrl-C ends the installation instead of moving on to the next step'
 code=0
