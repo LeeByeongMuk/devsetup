@@ -1150,7 +1150,7 @@ cmd_doctor() {
             "$tool: alias")
               # Inspect a literal absolute path only. Never expand or run alias source.
               resolved="${aliases[$tool]-}"
-              [[ "$resolved" == /* && "$resolved" != *[^[:alnum:]_./@+-]* ]] || continue
+              [[ "$resolved" == /* && "$resolved" != *[^[:alnum:]_./@+:-]* ]] || continue
               ;;
             *) continue ;;
           esac

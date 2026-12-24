@@ -2130,6 +2130,9 @@ echo 'scenario: doctor accepts a literal runtime alias without interpreting shel
 ln -s "$home/test-runtimes/node" "$prefix/alias-node"
 printf '%s\n' 'alias node="$HOMEBREW_PREFIX/alias-node"' > "$home/.zshrc.local"
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a literal alias for the managed runtime'
+ln -s "$home/test-runtimes/node" "$prefix/node:22"
+printf '%s\n' 'alias node="$HOMEBREW_PREFIX/node:22"' > "$home/.zshrc.local"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a colon in a literal alias path'
 printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' > "$home/test-shadow/node"
 chmod +x "$home/test-shadow/node"
 for shadow in 'hash node="$HOME/test-shadow/node"' 'hash node="$HOME/missing/node"' \
