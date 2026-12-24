@@ -1425,7 +1425,7 @@ expect_broken_pipx() {
 for header in "#!$TEST_ROOT/missing-interpreter" '#!/usr/bin/env missing-devsetup-interpreter' \
     '#!/usr/bin/env missing-devsetup@1' '#!/usr/bin/env @missing-devsetup' \
     '#!/usr/bin/env ./missing-devsetup-interpreter' '#!/usr/bin/env /missing-devsetup-interpreter' '#!/usr/bin/env /bin' \
-    $'#!/usr/bin/env sh\r' $'#!/bin/sh\r'; do
+    $'#!/usr/bin/env sh\r' $'#!/usr/bin/env sh -e\r' $'#!/bin/sh\r'; do
   printf '%s\n' "$header" > "$prefix/bin/pipx"
   chmod +x "$prefix/bin/pipx"
   expect_broken_pipx
@@ -1434,7 +1434,7 @@ printf '%s\n' '#!/usr/bin/env sh' 'touch "$HOME/unexpected-cli-launch"' > "$pref
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a valid env shebang'
 echo 'scenario: the target shell IFS does not change how macOS splits a shebang'
 printf '%s\n' "IFS=\$'\\n\\t'" > "$home/.zshenv"
-for header in '#!/usr/bin/env sh' $'#!/usr/bin/env\tsh' '#!/usr/bin/env -S sh -e'; do
+for header in '#!/usr/bin/env sh' $'#!/usr/bin/env\tsh' '#!/usr/bin/env sh -e' '#!/usr/bin/env -S sh -e'; do
   printf '%s\n' "$header" 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/pipx"
   run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'a custom IFS broke a valid env shebang'
 done
