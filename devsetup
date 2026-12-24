@@ -1052,14 +1052,20 @@ cmd_doctor() {
       exec >&3 3>&-
       # Check script launchers without starting clients or printing user paths.
       check_interpreter() {
-        local LC_ALL=C magic interpreter arg
-        IFS= builtin read -r -k 2 -u 0 magic || return 1
+        local LC_ALL=C IFS= magic interpreter arg
+        builtin read -r -k 2 -u 0 magic || return 1
         [[ "$magic" == "#!" ]] || return 0
+        # macOS splits a shebang on spaces and tabs, regardless of the shell IFS.
+        builtin printf -v IFS " \t"
         builtin read -r -u 0 interpreter arg || [[ -n "$interpreter" ]] || return 1
         [[ -f "$interpreter" && -x "$interpreter" ]] || return 1
         # Resolve a simple env shebang. Do not interpret flags or shell code.
-        if [[ "$interpreter" == /usr/bin/env && "$arg" == [[:alnum:]_]* && "$arg" != *[![:alnum:]_.+-]* ]]; then
-          [[ -x "${commands[$arg]-}" ]] || return 1
+        if [[ "$interpreter" == /usr/bin/env && "$arg" == [[:alnum:]_]* ]]; then
+          # A CR from CRLF belongs to the command name passed to env.
+          [[ "$arg" != *[[:cntrl:]] ]] || return 1
+          if [[ "$arg" != *[![:alnum:]_.+-]* ]]; then
+            [[ -x "${commands[$arg]-}" ]] || return 1
+          fi
         fi
       }
       typeset -a found=()

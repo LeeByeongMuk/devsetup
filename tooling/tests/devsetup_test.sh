@@ -1388,7 +1388,8 @@ for tool in node pnpm java javac; do
 done
 echo 'scenario: doctor catches missing script interpreters without starting clients'
 mv "$prefix/bin/pipx" "$prefix/bin/pipx.saved"
-for header in "#!$TEST_ROOT/missing-interpreter" '#!/usr/bin/env missing-devsetup-interpreter'; do
+for header in "#!$TEST_ROOT/missing-interpreter" '#!/usr/bin/env missing-devsetup-interpreter' \
+    $'#!/usr/bin/env sh\r' $'#!/bin/sh\r'; do
   printf '%s\n' "$header" > "$prefix/bin/pipx"
   chmod +x "$prefix/bin/pipx"
   if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a broken pipx interpreter'; fi
@@ -1398,6 +1399,13 @@ for header in "#!$TEST_ROOT/missing-interpreter" '#!/usr/bin/env missing-devsetu
 done
 printf '%s\n' '#!/usr/bin/env sh' 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/pipx"
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a valid env shebang'
+echo 'scenario: the target shell IFS does not change how macOS splits a shebang'
+printf '%s\n' "IFS=\$'\\n\\t'" > "$home/.zshenv"
+for header in '#!/usr/bin/env sh' $'#!/usr/bin/env\tsh' '#!/usr/bin/env -S sh -e'; do
+  printf '%s\n' "$header" 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/pipx"
+  run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'a custom IFS broke a valid env shebang'
+done
+rm "$home/.zshenv"
 [[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor executed a CLI while checking its interpreter'
 mv "$prefix/bin/pipx.saved" "$prefix/bin/pipx"
 if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without the base packages'; fi
