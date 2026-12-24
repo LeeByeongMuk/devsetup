@@ -1194,12 +1194,20 @@ setup_git_lfs() {
       (( result <= 1 )) || exit "$result"
       /usr/bin/grep -Eq "^(global|system)[[:space:]]" <<< "$filters"
     }
-    if ! has_shared_filter; then
+    # A gitdir or onbranch includeIf can appear global only in the home
+    # checkout. Probe without repository discovery, keeping the login paths.
+    if ! GIT_DIR=/dev/null has_shared_filter; then
+      if has_shared_filter; then
+        # Installing global defaults could override that conditional choice.
+        builtin print -r -- conditional >&3
+        exit 0
+      fi
       command git lfs install --skip-repo || exit 1
-      has_shared_filter || exit 1
+      GIT_DIR=/dev/null has_shared_filter || exit 1
     fi
     builtin print -r -- ready >&3
   ' devsetup "$git_path" 3>&1 >/dev/null </dev/null)" || return 1
+  [[ "$ready" != conditional ]] || return 2
   [[ "$ready" == ready ]]
 }
 
@@ -1211,7 +1219,12 @@ cmd_install() {
   ( cmd_packages install )
   # Configure LFS filters without touching this checkout's hooks or Git identity.
   # Existing filters are the user's choice, for example with --skip-smudge.
-  setup_git_lfs || step_failed "Git LFS was not set up; run git lfs install --skip-repo"
+  setup_git_lfs || {
+    case $? in
+      2) step_failed "Git LFS filters depend on Git includeIf; review the rule before setting shared filters" ;;
+      *) step_failed "Git LFS was not set up; run git lfs install --skip-repo" ;;
+    esac
+  }
   cmd_apply kept_paths
   release_home_lock
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"

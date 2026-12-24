@@ -1542,6 +1542,25 @@ in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 |
   fail 'install did not configure LFS in the login shell Git config'
 [[ "$(target_git config --local --get filter.lfs.process)" == local-only ]] || fail 'install replaced the local LFS filter'
 [[ ! -e "$TEST_ROOT/caller-only-gitconfig" ]] || fail 'install wrote the caller Git config'
+
+echo 'scenario: the home checkout cannot turn conditional LFS filters into shared filters'
+login_git="$install_home/login gitconfig"
+filter_file="$install_home/checkout filters"
+target_git config --file "$login_git" --unset filter.lfs.process
+target_git config --file "$filter_file" filter.lfs.process custom
+target_git config --file "$login_git" "includeIf.gitdir:$install_home/.git.path" "$filter_file"
+cp "$login_git" "$TEST_ROOT/conditional.gitconfig"
+rm "$install_home/lfs-installed"
+if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then
+  fail 'install treated a home-only includeIf as shared LFS setup'
+fi
+grep -Fq 'Git LFS filters depend on Git includeIf' "$TEST_ROOT/install.out" || fail 'install did not identify conditional LFS setup'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'conditional LFS setup held back the remaining steps'
+[[ ! -e "$install_home/lfs-installed" ]] || fail 'install tried to override a conditional LFS filter'
+cmp "$login_git" "$TEST_ROOT/conditional.gitconfig" || fail 'install changed the conditional Git config'
+target_git config --file "$login_git" include.path "$filter_file"
+in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install rejected an unconditional include'
+[[ ! -e "$install_home/lfs-installed" ]] || fail 'install replaced an included shared LFS filter'
 rm "$install_home/.zshenv"
 
 echo 'scenario: Ctrl-C ends the installation instead of moving on to the next step'

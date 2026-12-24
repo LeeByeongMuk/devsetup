@@ -92,6 +92,8 @@ Bun의 실행 폴더는 `$BUN_INSTALL/bin`이며 기본값은 `~/.bun/bin`입니
 
 Git 설정 파일을 따로 쓴다면 대상 홈의 `.zshenv`에서 `GIT_CONFIG_GLOBAL`을 내보내세요. `install`은 해당 홈의 로그인 셸에서 LFS 필터를 확인합니다. 홈 자체가 Git 저장소라면 그 저장소의 로컬 설정은 다른 프로젝트에 적용되지 않습니다.
 
+`Git LFS filters depend on Git includeIf`가 표시되면 홈 저장소의 경로나 브랜치 조건에서만 필터가 보입니다. 기존 규칙을 보존하기 위해 자동 설정을 건너뛰고 나머지 단계를 마친 뒤 실패를 알립니다. 모든 저장소에서 같은 필터를 쓰려면 해당 설정을 전역 설정이나 조건 없는 `include.path`로 옮기세요. 저장소별 설정이 필요하면 공통 기본값과 조건부 규칙의 적용 순서를 확인하세요.
+
 ### 터미널과 IDE의 버전이 다를 때
 
 1. `./devsetup doctor`로 대화형 로그인 셸, 비로그인 대화형 셸, 비대화형 로그인 셸의 차이를 확인하세요. `zsh -lc`는 [`~/.zshrc`를 읽지 않습니다](https://zsh.sourceforge.io/Doc/Release/Files.html). `ZDOTDIR`을 지정했다면 그 폴더의 시작 파일에서 홈의 설정을 불러오세요.

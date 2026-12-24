@@ -79,7 +79,7 @@ cd devsetup
 
 [devsetup](devsetup)의 `cmd_install()`이 아래 순서로 실행됩니다.
 
-1. Homebrew와 기본 도구를 설치합니다. 대상 홈의 로그인 셸에서 전역·시스템 [Git LFS 필터](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-install.adoc)가 없으면 전역 필터를 설정하고 다시 확인합니다. 저장소별 필터와 훅, Git 신원 설정은 유지합니다.
+1. Homebrew와 기본 도구를 설치합니다. 대상 홈의 로그인 셸에서 전역·시스템 [Git LFS 필터](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-install.adoc)가 없으면 전역 필터를 설정하고 다시 확인합니다. [조건부 설정](docs/manual-setup.md#셸과-설정-경로)에서만 필터를 찾으면 기존 규칙을 보존하고 확인을 요청합니다. 저장소별 필터와 훅, Git 신원 설정은 유지합니다.
 2. 홈 설정을 적용합니다.
 3. [설치 스크립트](tooling/scripts/install-runtimes.zsh)가 `mise install`로 [기본 버전](home/dot_config/mise/config.toml)의 Node.js, pnpm, JDK를 설치합니다.
 4. 필수 앱, 글꼴, 확장을 설치합니다.
