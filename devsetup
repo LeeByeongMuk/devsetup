@@ -1123,10 +1123,16 @@ cmd_doctor() {
           fi
           # Unix mise shims point at mise itself. Compare inodes to allow
           # version aliases and shims while rejecting unrelated PATH entries.
-          if [[ "$(builtin whence -w -- "$tool")" == "$tool: command" ]] &&
-            resolved="$(builtin whence -p -- "$tool")" &&
+          case "$(builtin whence -w -- "$tool")" in
+            "$tool: command"|"$tool: hashed") ;;
+            *) continue ;;
+          esac
+          # whence -p can fall back to PATH when an explicit hash is broken.
+          resolved="$(builtin whence -- "$tool")" || continue
+          [[ "$resolved" == */* ]] || resolved="./$resolved"
+          if [[ -f "$resolved" && -x "$resolved" ]] &&
             [[ "$resolved" -ef "$bin" || "$resolved" -ef "$mise_bin" ]] &&
-            "$resolved" "$flag" >/dev/null 2>&1; then
+            command "$resolved" "$flag" >/dev/null 2>&1; then
             print -r -- "runnable=$tool=$bin"
           fi
         done

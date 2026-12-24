@@ -1901,10 +1901,24 @@ for dir in test-runtimes test-shims; do
   run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor rejected relative PATH entries for mise and $dir"
 done
 rm "$home/.zprofile.local"
+echo 'scenario: doctor verifies explicit command hashes without launching unrelated commands'
+for hashed in '$HOME/test-runtimes/node' 'test-runtimes/node' '$HOME/test-shims/node'; do
+  printf 'hash node="%s"\n' "$hashed" > "$home/.zshrc.local"
+  run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a working mise command hash'
+done
+printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' > "$home/test-shadow/node"
+chmod +x "$home/test-shadow/node"
+for shadow in 'hash node="$HOME/test-shadow/node"' 'hash node="$HOME/missing/node"' \
+    'alias node="$HOME/test-shadow/node"' 'node() { touch "$HOME/unexpected-cli-launch"; }'; do
+  printf '%s\n' "$shadow" > "$home/.zshrc.local"
+  if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a shadowed or missing Node command'; fi
+  for label in 'login shell' 'non-login interactive shell'; do
+    grep -Fq "error: $label could not run the mise-managed node" "$TEST_ROOT/doctor.out" || fail 'doctor missed the shadowed Node command'
+  done
+  [[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor executed a shadowed Node command'
+done
 printf '%s\n' 'path=("$HOME/test-shims" $path)' > "$home/.zshrc.local"
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected working mise shims'
-printf '#!/bin/sh\nexit 0\n' > "$home/test-shadow/node"
-chmod +x "$home/test-shadow/node"
 printf '%s\n' '[[ -o login ]] || path=("$HOME/test-shadow" $path)' >> "$home/.zshrc.local"
 if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a shadowed node'; fi
 grep -Fq 'error: non-login interactive shell could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed the shadowed node'
