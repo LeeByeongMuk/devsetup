@@ -1203,9 +1203,23 @@ cmd_doctor() {
   echo "All doctor checks passed."
 }
 
+# Before replacing a profile, check whether it supplies the inherited path.
+# A different value is an explicit caller override and must survive the update.
+git_config_from_login() (
+  [[ "$destination" -ef "$HOME" && -n "${GIT_CONFIG_GLOBAL+x}" ]] || return 1
+  local inherited="$GIT_CONFIG_GLOBAL" exported
+  unset GIT_CONFIG_GLOBAL
+  exported="$(run_in_target_home -i PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" /bin/zsh -lc '
+    [[ -n "${GIT_CONFIG_GLOBAL+x}" && "${(t)GIT_CONFIG_GLOBAL}" == *-export* ]] || exit 1
+    builtin print -rn -- "$GIT_CONFIG_GLOBAL/" >&3
+  ' 3>&1 >/dev/null </dev/null)" || return 1
+  [[ "$exported" == "$inherited/" ]]
+)
+
 # Read the target login settings, including an exported GIT_CONFIG_GLOBAL.
 # A filter scoped to the home checkout will not apply to other repositories.
-setup_git_lfs() {
+setup_git_lfs() (
+  if [[ "$1" == 1 ]]; then unset GIT_CONFIG_GLOBAL; fi
   local ready git_path="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH"
   ready="$(run_in_target_home -i PATH="$git_path" /bin/zsh -lc '
     builtin cd -q -- "$HOME" || exit 1
@@ -1261,19 +1275,20 @@ setup_git_lfs() {
   ' devsetup "$git_path" 3>&1 >/dev/null </dev/null)" || return 1
   [[ "$ready" != conditional ]] || return 2
   [[ "$ready" == ready ]]
-}
+)
 
 cmd_install() {
-  local mise kept_paths='' failed=0
+  local mise kept_paths='' failed=0 profile_git_config=0
   step_failed() { echo "error: $*" >&2; failed=1; }
   setup_paths
   cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
   ( cmd_packages install )
+  if git_config_from_login; then profile_git_config=1; fi
   cmd_apply kept_paths
   release_home_lock
   # Configure LFS filters without touching this checkout's hooks or Git identity.
   # Existing filters are the user's choice, for example with --skip-smudge.
-  setup_git_lfs || {
+  setup_git_lfs "$profile_git_config" || {
     case $? in
       2) step_failed "Git LFS filters depend on Git includeIf; review the rule before setting shared filters" ;;
       *) step_failed "Git LFS was not set up; run git lfs install --skip-repo" ;;

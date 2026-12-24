@@ -1588,6 +1588,20 @@ cmp "$install_home/.zprofile" "$REPO_ROOT/home/dot_zprofile" || fail 'install di
 [[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] ||
   fail 'install replaced the filter used by the old profile'
 
+echo 'scenario: in the current home only the previous login path is dropped after apply'
+target_git config --global --unset filter.lfs.process
+for config in old override; do
+  printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"' > "$install_home/.zprofile"
+  printf 'overwrite\n' | HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/$config.gitconfig" \
+    in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 ||
+    fail "install failed for the current home with $config Git config"
+  [[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'install inherited the replaced login profile'
+  [[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] ||
+    fail 'install overwrote the previous login filter'
+done
+[[ "$(target_git config --file "$install_home/override.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'install dropped an explicit override that differs from the previous login profile'
+
 target_git config --global --unset filter.lfs.process
 touch "$install_home/lfs-broken"
 if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without Git LFS'; fi
