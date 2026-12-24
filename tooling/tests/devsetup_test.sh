@@ -1454,6 +1454,15 @@ for helper in devsetup-test-helper ./relative-tools/devsetup-test-helper /bin/sh
   printf '#!/usr/bin/env %s\n' "$helper" > "$prefix/bin/pipx"
   run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor rejected a valid env command: $helper"
 done
+echo 'scenario: env can skip an unlaunchable interpreter but not an env command that started'
+printf '%s\n' '#!/usr/bin/env devsetup-fallback' > "$prefix/bin/pipx"
+printf '%s\n' '#!/missing-devsetup-interpreter' > "$home/relative-tools/devsetup-fallback"
+printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/devsetup-fallback"
+chmod +x "$home/relative-tools/devsetup-fallback" "$prefix/bin/devsetup-fallback"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor missed a later executable env candidate'
+printf '%s\n' '#!/usr/bin/env missing-devsetup' > "$home/relative-tools/devsetup-fallback"
+expect_broken_pipx
+
 echo 'scenario: doctor follows nested env commands and stops on interpreter cycles'
 printf '%s\n' '#!/usr/bin/env devsetup-helper@1' > "$prefix/bin/pipx"
 printf '%s\n' '#!/usr/bin/env devsetup-test-helper' 'touch "$HOME/unexpected-cli-launch"' > "$home/relative-tools/devsetup-helper@1"

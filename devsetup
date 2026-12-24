@@ -1058,8 +1058,8 @@ cmd_doctor() {
       exec >&3 3>&-
       # Check script launchers without starting clients or printing user paths.
       check_interpreter() {
-        local LC_ALL=C IFS= file="$1" seen magic interpreter arg
-        local -a checked=()
+        local LC_ALL=C IFS= file="$1" seen magic interpreter arg dir candidate
+        local -a checked=() alternatives=()
         # macOS splits a shebang on spaces and tabs, regardless of the shell IFS.
         builtin printf -v IFS " \t"
         while [[ -f "$file" && -x "$file" ]]; do
@@ -1067,12 +1067,20 @@ cmd_doctor() {
           for seen in "${checked[@]}"; do
             [[ ! "$file" -ef "$seen" ]] || return 1
           done
-          checked+=("$file")
           {
             builtin read -r -k 2 -u 0 magic || return 1
             [[ "$magic" == "#!" ]] || return 0
             builtin read -r -u 0 interpreter arg || [[ -n "$interpreter" ]] || return 1
           } < "$file"
+          # env keeps searching PATH when the kernel cannot open the interpreter.
+          # Once an interpreter starts, its own failure cannot select a later file.
+          if (( $#alternatives )) && [[ ! -f "$interpreter" || ! -x "$interpreter" ]]; then
+            file="$alternatives[1]"
+            builtin shift alternatives
+            continue
+          fi
+          alternatives=()
+          checked+=("$file")
           file="$interpreter"
           # A trailing CR remains part of the last argument even for "env sh -e".
           if [[ "$file" == /usr/bin/env && "$arg" != -* && "$arg" == *[[:cntrl:]] ]]; then return 1; fi
@@ -1082,7 +1090,13 @@ cmd_doctor() {
             if [[ "$arg" == */* ]]; then
               file="$arg"
             else
-              file="$(builtin whence -p -- "$arg")" || return 1
+              for dir in "${path[@]}"; do
+                candidate="${dir:-.}/$arg"
+                [[ -f "$candidate" && -x "$candidate" ]] && alternatives+=("$candidate")
+              done
+              (( $#alternatives )) || return 1
+              file="$alternatives[1]"
+              builtin shift alternatives
             fi
           fi
         done
