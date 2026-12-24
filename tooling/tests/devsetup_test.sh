@@ -1657,6 +1657,27 @@ cmp "$install_home/.zprofile" "$REPO_ROOT/home/dot_zprofile" || fail 'the termin
 if grep -Fq 'startup-marker' "$TEST_ROOT/terminal.out"; then fail 'terminal login probe leaked startup output'; fi
 
 target_git config --global --unset filter.lfs.process
+echo 'scenario: piping the apply answer does not hide the original terminal login setting'
+for config in piped-override old; do
+  printf '%s\n' 'if [[ -t 0 && -t 1 && -t 2 ]]; then export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"; fi' > "$install_home/.zprofile"
+  printf '%s\n' 'if [[ -t 0 ]]; then export GIT_CONFIG_GLOBAL="$HOME/piped.gitconfig"; fi' > "$install_home/.zprofile.local"
+  env HOME="$install_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" \
+    GIT_CONFIG_GLOBAL="$install_home/$config.gitconfig" XDG_STATE_HOME="$install_home/.local/state" \
+    /usr/bin/script -q /dev/null /bin/sh -c 'printf "overwrite\n" | "$@"' sh "$devsetup" install --cli-only \
+    </dev/null > "$TEST_ROOT/terminal.out" 2>&1 || fail 'install failed with a piped apply answer'
+  if [[ "$config" == piped-override ]]; then
+    [[ ! -e "$install_home/piped.gitconfig" ]] || fail 'the terminal login overrode a direct setting'
+    [[ "$(target_git config --file "$install_home/piped-override.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+      fail 'the piped install dropped a direct setting'
+  fi
+done
+[[ "$(target_git config --file "$install_home/piped.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'the piped install missed the new terminal login setting'
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] ||
+  fail 'the piped install replaced the old filter'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'the piped install changed the default'; fi
+rm "$install_home/.zprofile.local"
+
 echo 'scenario: only the current home uses terminal details to recognize a replaced profile'
 cat > "$install_home/.zprofile" <<'ZSH'
 if [[ -n "${TERM_SESSION_ID-}${TERM_PROGRAM_EXTRA-}${DEVSETUP_TEST_OTHER-}" ]]; then touch "$HOME/unexpected-variable"; fi
