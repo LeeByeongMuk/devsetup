@@ -1231,6 +1231,19 @@ cmd_doctor() {
   echo "All doctor checks passed."
 }
 
+# Keep terminal identity for the current login, without passing session IDs or
+# unrelated caller variables to the profile probe or the Git configuration step.
+run_git_login() {
+  local name
+  local -a settings=(-i)
+  if [[ "$destination" -ef "$HOME" ]]; then
+    for name in TERM_PROGRAM TERM_PROGRAM_VERSION COLORTERM; do
+      if [[ -n "${!name+x}" ]]; then settings+=("$name=${!name}"); fi
+    done
+  fi
+  run_in_target_home "${settings[@]}" "$@"
+}
+
 # After the terminal descriptors, an optional path restricts matches to the inherited setting.
 git_config_from_login() (
   local exported mode result
@@ -1270,7 +1283,7 @@ git_config_from_login() (
   # Replay the original HOME spelling (including symlinks) for the comparison.
   # A terminal may export a different path from a non-interactive login.
   for mode in -lc -lic; do
-    run_in_target_home -i HOME="$HOME" PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" \
+    run_git_login HOME="$HOME" PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" \
         MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 "${login[@]}" "$mode" '
       [[ -n "${GIT_CONFIG_GLOBAL+x}" && "${(t)GIT_CONFIG_GLOBAL}" == *-export* ]] || exit 1
       builtin print -rn -- "$GIT_CONFIG_GLOBAL/" >&3
@@ -1300,15 +1313,16 @@ setup_git_lfs() (
     }
   fi
   local ready git_path="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH"
-  ready="$(run_in_target_home -i PATH="$git_path" /bin/zsh -lc '
+  ready="$(run_git_login PATH="$git_path" /bin/zsh -lc '
     builtin cd -q -- "$HOME" || exit 1
     export PATH="$1"
-    # Apply the selection after startup so .zshenv cannot replace an override.
-    if [[ -n "$2" ]]; then export GIT_CONFIG_GLOBAL="${2%/}"; fi
+    # Pass the chosen path to Git without assigning to a read-only shell variable.
+    typeset -a git_cmd=(git)
+    if [[ -n "$2" ]]; then git_cmd=(/usr/bin/env "GIT_CONFIG_GLOBAL=${2%/}" git); fi
     filter_keys="^filter[.]lfs[.](clean|smudge|process)$"
     has_shared_filter() {
       local filters result=0
-      filters="$(command git config --show-scope --name-only --get-regexp "$filter_keys")" || result=$?
+      filters="$(command "${git_cmd[@]}" config --show-scope --name-only --get-regexp "$filter_keys")" || result=$?
       (( result <= 1 )) || exit "$result"
       /usr/bin/grep -Eq "^(global|system)[[:space:]]" <<< "$filters"
     }
@@ -1319,10 +1333,10 @@ setup_git_lfs() (
       local -a scope=()
       if (( $# )); then
         scope=(--file "$1")
-        command git config "${scope[@]}" --includes --name-only --get-regexp "$filter_keys" >/dev/null && return 0
+        command "${git_cmd[@]}" config "${scope[@]}" --includes --name-only --get-regexp "$filter_keys" >/dev/null && return 0
         (( $? == 1 )) || exit 1
       fi
-      entries="$(command git config "${scope[@]}" --includes --show-origin --null --type=path \
+      entries="$(command "${git_cmd[@]}" config "${scope[@]}" --includes --show-origin --null --type=path \
         --get-regexp "^includeif[.].*[.]path$")" || result=$?
       (( result <= 1 )) || exit "$result"
       # Git separates the origin and each key/value pair with NULs, even
@@ -1349,7 +1363,7 @@ setup_git_lfs() (
         builtin print -r -- conditional >&3
         exit 0
       fi
-      command git lfs install --skip-repo || exit 1
+      command "${git_cmd[@]}" lfs install --skip-repo || exit 1
       GIT_DIR=/dev/null has_shared_filter || exit 1
     fi
     builtin print -r -- ready >&3

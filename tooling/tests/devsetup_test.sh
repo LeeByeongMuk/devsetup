@@ -1655,6 +1655,49 @@ cmp "$install_home/.zprofile" "$REPO_ROOT/home/dot_zprofile" || fail 'the termin
 if grep -Fq 'startup-marker' "$TEST_ROOT/terminal.out"; then fail 'terminal login probe leaked startup output'; fi
 
 target_git config --global --unset filter.lfs.process
+echo 'scenario: only the current home uses terminal details to recognize a replaced profile'
+cat > "$install_home/.zprofile" <<'ZSH'
+if [[ -n "${TERM_SESSION_ID-}${TERM_PROGRAM_EXTRA-}${DEVSETUP_TEST_OTHER-}" ]]; then touch "$HOME/unexpected-variable"; fi
+if [[ "${TERM_PROGRAM-}" == Apple_Terminal ]]; then export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"; fi
+ZSH
+cat > "$install_home/.zprofile.local" <<'ZSH'
+if [[ "${TERM_PROGRAM_VERSION-}" == 500 && "${COLORTERM-}" == truecolor ]]; then
+  export GIT_CONFIG_GLOBAL="$HOME/terminal.gitconfig"
+fi
+ZSH
+printf 'overwrite\n' | HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/old.gitconfig" \
+  TERM_PROGRAM=Apple_Terminal TERM_PROGRAM_VERSION=500 COLORTERM=truecolor \
+  TERM_SESSION_ID=synthetic TERM_PROGRAM_EXTRA=synthetic DEVSETUP_TEST_OTHER=synthetic \
+  in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with a terminal-specific Git setting'
+[[ ! -e "$install_home/unexpected-variable" ]] || fail 'login probe passed unrelated environment variables'
+[[ "$(target_git config --file "$install_home/terminal.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'install missed the terminal-specific replacement path'
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] ||
+  fail 'install replaced the old terminal filter'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default instead of the terminal setting'; fi
+TERM_PROGRAM=Apple_Terminal TERM_PROGRAM_VERSION=500 COLORTERM=truecolor \
+  in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed in another home'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'another home inherited terminal details'
+rm "$install_home/.zprofile.local"
+target_git config --global --unset filter.lfs.process
+
+echo 'scenario: a read-only login setting supports both the selected file and a direct override'
+printf '%s\n' 'typeset -rx GIT_CONFIG_GLOBAL="$HOME/readonly.gitconfig"' 'setopt ERR_EXIT' > "$install_home/.zlogin"
+(
+  unset GIT_CONFIG_GLOBAL
+  HOME="$install_home" in_install_home install --cli-only
+) </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install tried to reassign a read-only Git setting'
+[[ "$(target_git config --file "$install_home/readonly.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'install missed the read-only Git setting'
+rm "$install_home/readonly.gitconfig"
+HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/readonly-override.gitconfig" \
+  in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install lost a direct override to a read-only setting'
+[[ "$(target_git config --file "$install_home/readonly-override.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'install did not use the direct override'
+[[ ! -e "$install_home/readonly.gitconfig" ]] || fail 'install also wrote the read-only login path'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default despite a read-only login setting'; fi
+rm "$install_home/.zlogin"
+
 echo 'scenario: a blocked login probe times out before Git configuration with or without a terminal'
 cat > "$install_home/.zshrc.local" <<'ZSH'
 if [[ -t 0 && -t 1 && -t 2 ]]; then
