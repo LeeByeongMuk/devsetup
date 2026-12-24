@@ -1657,6 +1657,18 @@ cmp "$install_home/.zprofile" "$REPO_ROOT/home/dot_zprofile" || fail 'the termin
 if grep -Fq 'startup-marker' "$TEST_ROOT/terminal.out"; then fail 'terminal login probe leaked startup output'; fi
 
 target_git config --global --unset filter.lfs.process
+echo 'scenario: an unset terminal Git path is not replaced by a redirected login setting'
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"' > "$install_home/.zprofile"
+printf '%s\n' 'if [[ ! -t 1 && -z ${GIT_CONFIG_GLOBAL-} ]]; then export GIT_CONFIG_GLOBAL="$HOME/batch.gitconfig"; fi' > "$install_home/.zprofile.local"
+env HOME="$install_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" \
+  GIT_CONFIG_GLOBAL="$install_home/.gitconfig" XDG_STATE_HOME="$install_home/.local/state" \
+  /usr/bin/script -q /dev/null /bin/sh -c 'printf "overwrite\n" | "$@"' sh "$devsetup" install --cli-only \
+  </dev/null > "$TEST_ROOT/terminal.out" 2>&1 || fail 'install failed with an unset terminal Git setting'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'install missed the terminal default'
+[[ ! -e "$install_home/batch.gitconfig" ]] || fail 'install wrote to the redirected login path'
+rm "$install_home/.zprofile.local"
+target_git config --global --unset filter.lfs.process
+
 echo 'scenario: piping the apply answer does not hide the original terminal login setting'
 for config in piped-override old; do
   printf '%s\n' 'if [[ -t 0 && -t 1 && -t 2 ]]; then export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"; fi' > "$install_home/.zprofile"

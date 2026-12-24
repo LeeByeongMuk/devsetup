@@ -1287,14 +1287,18 @@ git_config_from_login() (
   for mode in -lc -lic; do
     run_git_login HOME="$HOME" PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" \
         MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 "${login[@]}" "$mode" '
-      [[ -n "${GIT_CONFIG_GLOBAL+x}" && "${(t)GIT_CONFIG_GLOBAL}" == *-export* ]] || exit 1
-      builtin print -rn -- "$GIT_CONFIG_GLOBAL/" >&3
+      if [[ -n "${GIT_CONFIG_GLOBAL+x}" && "${(t)GIT_CONFIG_GLOBAL}" == *-export* ]]; then
+        builtin print -rn -- "$GIT_CONFIG_GLOBAL/" >&3
+      else
+        builtin print -rn -- unset >&3
+      fi
     ' 3>"$result" >/dev/null 2>&1 </dev/null || {
       [[ $? != 124 ]] || return 124
       continue
     }
     exported="$(<"$result")"
-    [[ "$exported" == */ ]] || continue
+    # An unset login still gets an interactive check. Paths always end in /.
+    [[ "$exported" == */ || ( "$mode" == -lic && "$exported" == unset ) ]] || continue
     [[ $# == 0 || "$exported" == "$1/" ]] || continue
     printf '%s' "$exported"
     return 0
@@ -1320,7 +1324,11 @@ setup_git_lfs() (
     export PATH="$1"
     # Pass the chosen path to Git without assigning to a read-only shell variable.
     typeset -a git_cmd=(git)
-    if [[ -n "$2" ]]; then git_cmd=(/usr/bin/env "GIT_CONFIG_GLOBAL=${2%/}" git); fi
+    # This shell has redirected output and may select a batch-only path.
+    case "$2" in
+      unset) git_cmd=(/usr/bin/env -u GIT_CONFIG_GLOBAL git) ;;
+      */) git_cmd=(/usr/bin/env "GIT_CONFIG_GLOBAL=${2%/}" git) ;;
+    esac
     filter_keys="^filter[.]lfs[.](clean|smudge|process)$"
     has_shared_filter() {
       local filters result=0
