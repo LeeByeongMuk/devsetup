@@ -1424,6 +1424,7 @@ expect_broken_pipx() {
 }
 for header in "#!$TEST_ROOT/missing-interpreter" '#!/usr/bin/env missing-devsetup-interpreter' \
     '#!/usr/bin/env missing-devsetup@1' '#!/usr/bin/env @missing-devsetup' \
+    '#!/usr/bin/env missing-devsetup@1 run' $'#!/usr/bin/env missing-devsetup@1\t--flag=value' \
     '#!/usr/bin/env ./missing-devsetup-interpreter' '#!/usr/bin/env /missing-devsetup-interpreter' '#!/usr/bin/env /bin' \
     $'#!/usr/bin/env sh\r' $'#!/usr/bin/env sh -e\r' $'#!/bin/sh\r'; do
   printf '%s\n' "$header" > "$prefix/bin/pipx"
@@ -1469,7 +1470,8 @@ printf '%s\n' '#!/usr/bin/env devsetup-test-helper' 'touch "$HOME/unexpected-cli
 chmod +x "$home/relative-tools/devsetup-helper@1"
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a working nested interpreter'
 ln -s devsetup-helper@1 "$home/relative-tools/helper-link"
-for header in '#!/missing-devsetup-interpreter' '#!/usr/bin/env missing-devsetup' '#!/usr/bin/env helper-link'; do
+for header in '#!/missing-devsetup-interpreter' '#!/usr/bin/env missing-devsetup' '#!/usr/bin/env helper-link' \
+    '#!/usr/bin/env missing-devsetup run'; do
   printf '%s\n' "$header" > "$home/relative-tools/devsetup-test-helper"
   expect_broken_pipx
 done

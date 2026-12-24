@@ -1082,10 +1082,12 @@ cmd_doctor() {
           alternatives=()
           checked+=("$file")
           file="$interpreter"
-          # A trailing CR remains part of the last argument even for "env sh -e".
-          if [[ "$file" == /usr/bin/env && "$arg" != -* && "$arg" == *[[:cntrl:]] ]]; then return 1; fi
           # Follow simple env commands, including scripts. Never evaluate options or assignments.
-          if [[ "$file" == /usr/bin/env && -n "$arg" && "$arg" != -* && "$arg" != *[[:blank:]=]* ]]; then
+          if [[ "$file" == /usr/bin/env && -n "$arg" && "$arg" != -* ]]; then
+            # A trailing CR remains part of the last argument even for "env sh -e".
+            [[ "$arg" != *[[:cntrl:]] ]] || return 1
+            arg="${arg%%[[:blank:]]*}"
+            [[ "$arg" != *=* ]] || continue
             [[ -x "$file" && "$arg" != *[[:cntrl:]]* ]] || return 1
             if [[ "$arg" == */* ]]; then
               file="$arg"
