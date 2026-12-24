@@ -1602,7 +1602,49 @@ done
 [[ "$(target_git config --file "$install_home/override.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
   fail 'install dropped an explicit override that differs from the previous login profile'
 
+echo 'scenario: a replaced profile supplied the old Git config only to interactive logins'
+for profile in interactive different zshrc; do
+  target_git config --global --unset filter.lfs.process
+  profile_home="$install_home"
+  startup="$install_home/.zprofile"
+  if [[ "$profile" == zshrc ]]; then startup="$install_home/.zshrc"; fi
+  printf '%s\n' 'print -rn -- startup' > "$startup"
+  if [[ "$profile" == different ]]; then
+    profile_home="$TEST_ROOT/home-link"
+    ln -s "$install_home" "$profile_home"
+    printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/plain.gitconfig"' >> "$startup"
+  fi
+  printf '%s\n' 'if [[ -o interactive ]]; then export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"; fi' >> "$startup"
+  printf 'overwrite\n' | HOME="$profile_home" GIT_CONFIG_GLOBAL="$profile_home/old.gitconfig" \
+    in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 ||
+    fail 'install failed when replacing an interactive login profile'
+  [[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'install inherited the old interactive login path'
+  [[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom && ! -e "$install_home/plain.gitconfig" ]] ||
+    fail 'install changed Git settings from a replaced profile'
+done
+
+echo 'scenario: an earlier apply can leave an override indistinguishable from one set by the caller'
 target_git config --global --unset filter.lfs.process
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"' > "$install_home/.zprofile"
+printf 'overwrite\n' | HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/old.gitconfig" \
+  in_install_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'standalone apply failed to replace the profile'
+for config in old explicit; do
+  HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/$config.gitconfig" \
+    in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed after a standalone apply'
+  grep -Fq 'GIT_CONFIG_GLOBAL from this shell' "$TEST_ROOT/install.out" || fail 'install did not explain the inherited Git setting'
+  if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default Git config despite an override'; fi
+done
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] || fail 'install changed a custom Git filter'
+[[ "$(target_git config --file "$install_home/explicit.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install ignored the explicit Git override'
+
+echo 'scenario: the interactive login still exports the same path after apply'
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/active.gitconfig"' > "$install_home/.zshrc.local"
+HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/active.gitconfig" \
+  in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with a retained interactive setting'
+[[ "$(target_git config --file "$install_home/active.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install ignored an active login setting'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default despite an active login setting'; fi
+rm "$install_home/.zshrc.local"
+
 touch "$install_home/lfs-broken"
 if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without Git LFS'; fi
 grep -Fqx 'error: Git LFS was not set up; run git lfs install --skip-repo' "$TEST_ROOT/install.out" || fail 'install did not explain the Git LFS failure'
