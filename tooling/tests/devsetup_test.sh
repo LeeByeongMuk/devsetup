@@ -1539,6 +1539,17 @@ mv "$install_home/hidden-node" "$install_home/test-runtimes/node"
 target_git() {
   env -i PATH="$clean_path" HOME="$install_home" GIT_CONFIG_NOSYSTEM=1 /usr/bin/git -C "$install_home" "$@"
 }
+echo 'scenario: the applied login profile selects the Git config used for LFS'
+target_git config --global --unset filter.lfs.process
+target_git config --file "$install_home/old.gitconfig" filter.lfs.process custom
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"' > "$install_home/.zprofile"
+printf 'overwrite\n' | in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 ||
+  fail 'install failed when replacing an old login profile'
+cmp "$install_home/.zprofile" "$REPO_ROOT/home/dot_zprofile" || fail 'install did not replace the old profile'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'the final login profile is missing Git LFS'
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] ||
+  fail 'install replaced the filter used by the old profile'
+
 target_git config --global --unset filter.lfs.process
 touch "$install_home/lfs-broken"
 if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without Git LFS'; fi

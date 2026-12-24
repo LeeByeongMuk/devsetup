@@ -1220,6 +1220,8 @@ cmd_install() {
   setup_paths
   cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
   ( cmd_packages install )
+  cmd_apply kept_paths
+  release_home_lock
   # Configure LFS filters without touching this checkout's hooks or Git identity.
   # Existing filters are the user's choice, for example with --skip-smudge.
   setup_git_lfs || {
@@ -1228,8 +1230,6 @@ cmd_install() {
       *) step_failed "Git LFS was not set up; run git lfs install --skip-repo" ;;
     esac
   }
-  cmd_apply kept_paths
-  release_home_lock
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
   note_login_mise_path
   # The steps below do not need each other, and doctor names what is missing.
