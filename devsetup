@@ -48,9 +48,9 @@ Checks
 
 GROUP is base (Brewfile, default), apps (Brewfile.apps) or optional (Brewfile.optional).
 --cli-only skips Brewfile.apps. Home files and runtimes are still managed.
-Existing apps stay in place. For a tool found outside Homebrew, install asks on
-a terminal before adding the Homebrew package and otherwise keeps it. A command
-that already occupies Homebrew's bin directory is always kept.
+Existing apps stay in place. For tools found in Bun's bin, ~/.local/bin or
+~/.kimi-code/bin, install asks on a terminal before adding the Homebrew package
+and otherwise keeps the tool. Commands occupying Homebrew's bin are always kept.
 
 Environment
   DEVSETUP_HOME      Home directory to manage (default: $HOME)
@@ -220,6 +220,11 @@ scan_apps() {
       jetbrains-toolbox) keep_app "$token" "JetBrains Toolbox" ;;
       webstorm) keep_app "$token" WebStorm ;;
       visual-studio-code) editor=1 ;;
+      ghostty) keep_app "$token" Ghostty ;;
+      github) keep_app "$token" "GitHub Desktop" ;;
+      rectangle) keep_app "$token" Rectangle ;;
+      font-*) ;;  # Fonts have no app bundle.
+      *) fail "unknown app cask: $token; map its bundle name in scan_apps" ;;
     esac
   done < "$brewfile"
   if [[ "$editor" == 1 ]]; then keep_app visual-studio-code "Visual Studio Code"; fi
@@ -257,11 +262,14 @@ manage_extensions() {
 # Bundle can query another editor before installing the VS Code cask. Give it
 # only the packages, then use the verified launcher even on a first install.
 manage_apps() (
-  local scratch result=0
-  scratch="$(mktemp -d "${TMPDIR:-/tmp}/devsetup-apps.XXXXXX")" || exit 1
-  trap 'rm -f "$scratch/Brewfile.apps"; rmdir "$scratch"' EXIT
-  sed '/^[[:space:]]*vscode[[:space:]]/d' "$brewfile" > "$scratch/Brewfile.apps" || exit 1
-  "$brew" "${bundle[@]}" --file="$scratch/Brewfile.apps" || result=$?
+  local scratch packages="$brewfile" result=0
+  if grep -q '^[[:space:]]*vscode[[:space:]]' "$brewfile"; then
+    scratch="$(mktemp -d "${TMPDIR:-/tmp}/devsetup-apps.XXXXXX")" || exit 1
+    trap 'rm -f "$scratch/Brewfile.apps"; rmdir "$scratch"' EXIT
+    packages="$scratch/Brewfile.apps"
+    sed '/^[[:space:]]*vscode[[:space:]]/d' "$brewfile" > "$packages" || exit 1
+  fi
+  "$brew" "${bundle[@]}" --file="$packages" || result=$?
   if [[ "$result" -ge 128 ]]; then exit "$result"; fi
   if [[ "$action" == install ]]; then scan_apps; fi
   if [[ -n "$missing_apps" ]]; then
@@ -286,6 +294,7 @@ cli_tools() {
     esac
     case "$name" in
       ripgrep) tool=rg ;;
+      neovim) tool=nvim ;;
       eas-cli) tool=eas ;;
       kimi-code) tool=kimi ;;
       claude-code) tool=claude ;;
@@ -364,13 +373,7 @@ cmd_packages() {
   export PATH="$prefix/bin:$PATH"
   if [[ "$group" != base && "$apps_dir" != /* ]]; then fail 'DEVSETUP_APPS_DIR must be absolute'; fi
   if [[ "$group" != apps ]]; then keep_tools; fi
-  if [[ "$group" == apps ]]; then
-    scan_apps
-  elif [[ "$group" == optional ]]; then
-    keep_app ghostty Ghostty
-    keep_app github "GitHub Desktop"
-    keep_app rectangle Rectangle
-  fi
+  if [[ "$group" != base ]]; then scan_apps; fi
   if [[ "$group" == optional && ! -d "$apps_dir/egasu.app" && ! -d "$HOME/Applications/egasu.app" ]]; then
     echo "Manual install: egasu (DMG) — https://github.com/kimchanhyung98/egasu/releases/latest" >&2
   fi
@@ -381,7 +384,7 @@ cmd_packages() {
   if [[ -n "$kept_cask" ]]; then
     export HOMEBREW_BUNDLE_CASK_SKIP="${HOMEBREW_BUNDLE_CASK_SKIP:-} $kept_cask"
   fi
-  if [[ "$group" == apps ]]; then
+  if [[ "$group" != base ]]; then
     manage_apps
   else
     exec "$brew" "${bundle[@]}" --file="$brewfile"

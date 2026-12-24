@@ -77,6 +77,11 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 - **egasu** — [정식 릴리스](https://github.com/kimchanhyung98/egasu/releases/latest)에서 DMG를 열고 egasu를 응용 프로그램 폴더로 옮기세요.
 - **에이전트** — 설정과 훅이 필요하면 [dotagents의 managed 설치](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md#managed-설치)로 연결합니다. [기존 설치에서 전환](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/designs/install-layouts.md#이행과-제거)할 때는 Claude 설정과 Codex 훅을 먼저 백업하세요. 설치 후 dotagents에서 `make doctor`, Codex에서 `/hooks`로 확인하세요.
 
+## Brewfile 수정
+
+- **명령줄 도구** · 기본 목록의 패키지마다 `doctor`가 같은 이름의 명령을 찾습니다. 패키지명이 `neovim`이고 명령이 `nvim`인 경우처럼 이름이 다르면 [devsetup](../devsetup)의 `cli_tools`에 대응을 추가하세요. 실행 명령이 없는 라이브러리는 기본 목록에 넣으면 진단에 실패합니다.
+- **앱** · `Brewfile.apps`와 `Brewfile.optional`에 앱 cask를 추가할 때는 `scan_apps`에 실제 `.app` 이름도 등록하세요. 두 그룹 모두 검사 시점과 설치 직후에 앱 번들을 확인합니다. `font-*` 글꼴과 App Store 앱은 Bundle에서 확인합니다.
+
 ## 셸과 설정 경로
 
 [로그인 셸](../home/dot_zprofile)은 `~/.zprofile`에서 Homebrew와 mise 경로를 준비합니다. [대화형 셸](../home/dot_zshrc)은 `~/.zshrc`에서 Bun 자동 완성과 mise를 활성화합니다. 두 셸 모두 기존 Bun, Kimi, Toolbox 경로를 인식합니다.

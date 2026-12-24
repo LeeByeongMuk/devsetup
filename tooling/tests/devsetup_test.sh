@@ -137,6 +137,9 @@ if [ "${last##*/}" = Brewfile.apps ]; then
   fi
   [ -z "${DEVSETUP_TEST_CASK_FAIL:-}" ] || exit 1
 fi
+if [ "${last##*/}" = Brewfile.optional ] && [ "$2" = install ] && [ -n "${DEVSETUP_TEST_PROVISION_GHOSTTY:-}" ]; then
+  mv "$DEVSETUP_TEST_PROVISION_GHOSTTY" "$DEVSETUP_APPS_DIR/Ghostty.app" || exit 1
+fi
 if [ "$1" = bundle ] && [ "$2" = install ]; then
   [ -z "${HOMEBREW_BUNDLE_INSTALL_CLEANUP+x}${HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+x}" ] || exit 1
 fi
@@ -215,8 +218,40 @@ run_apps check || fail 'the explicit Homebrew app directory was ignored'
 printf '{"env":{"appdir":"%s"}}\n' "$custom_apps" > "$receipt/config.json"
 run_apps check || fail 'the Homebrew app directory from the environment was ignored'
 mv "$custom_apps/Slack.app" "$DEVSETUP_APPS_DIR/"
+echo 'scenario: optional apps are verified independently of cask receipts, including after installation'
+for app in Ghostty 'GitHub Desktop' Rectangle; do
+  mkdir -p "$DEVSETUP_APPS_DIR/$app.app/Contents"
+  touch "$DEVSETUP_APPS_DIR/$app.app/Contents/Info.plist"
+done
+mv "$DEVSETUP_APPS_DIR/Ghostty.app" "$TEST_ROOT/new-ghostty"
+for action in check install; do
+  if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages "$action" optional > "$TEST_ROOT/error" 2>&1; then
+    fail "packages $action optional accepted a missing Ghostty.app"
+  fi
+  grep -Fqx 'error: missing app bundles: Ghostty.app' "$TEST_ROOT/error" || fail "optional $action missed Ghostty"
+done
+env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_TEST_PROVISION_GHOSTTY="$TEST_ROOT/new-ghostty" \
+  "$devsetup" packages install optional 2> /dev/null || fail 'install did not recheck newly installed optional apps'
 env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check optional 2> /dev/null
 has_argument "--file=$REPO_ROOT/Brewfile.optional" || fail 'optional group selected the wrong file'
+has_argument 'skip= ghostty github rectangle ' || fail 'did not keep existing optional apps'
+
+echo 'scenario: custom Brewfiles use the command name and reject unmapped app bundles'
+custom_repo="$TEST_ROOT/custom packages"
+mkdir -p "$custom_repo"
+cp "$devsetup" "$custom_repo/"
+echo 'brew "neovim"' > "$custom_repo/Brewfile"
+mkdir -p "$HOME/.local/bin"
+ln -s /usr/bin/true "$HOME/.local/bin/nvim"
+env PATH="$clean_path" BREW="$stub_brew" "$custom_repo/devsetup" packages check 2> /dev/null
+has_argument 'brew-skip= neovim ' || fail 'neovim did not resolve to nvim'
+echo 'cask "example-app"' > "$custom_repo/Brewfile.optional"
+: > "$DEVSETUP_TEST_ARGS"
+if env PATH="$clean_path" BREW="$stub_brew" "$custom_repo/devsetup" packages install optional > "$TEST_ROOT/error" 2>&1; then
+  fail 'an unmapped app cask passed silently'
+fi
+grep -Fq 'unknown app cask: example-app' "$TEST_ROOT/error" || fail 'missing cask mapping had no diagnostic'
+[[ ! -s "$DEVSETUP_TEST_ARGS" ]] || fail 'installed a package before checking the app name'
 : > "$DEVSETUP_TEST_ARGS"
 if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages upgrade > /dev/null 2>&1; then fail 'an unknown package action was accepted'; fi
 if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check games > /dev/null 2>&1; then fail 'an unknown package group was accepted'; fi

@@ -6,7 +6,7 @@ Apple Silicon Mac에 개발 도구와 앱을 설치하고, 터미널과 편집�
 
 ## 설치 항목
 
-`./devsetup install`은 아래 항목을 설치한 뒤 `doctor`로 확인합니다. 목록은 왼쪽 파일에서 바꾸세요.
+`./devsetup install`은 아래 항목을 설치한 뒤 `doctor`로 확인합니다. 목록은 왼쪽 파일에서 바꾸세요. Brewfile을 편집할 때는 [패키지와 실행 이름](docs/manual-setup.md#brewfile-수정)을 함께 확인하세요.
 
 | 원본 | 기본 설치 항목 |
 | --- | --- |
@@ -35,7 +35,7 @@ Claude Code는 명령줄 도구로, Docker는 데스크톱 앱으로 설치합�
 
 기존 앱은 `/Applications`, `~/Applications`, Homebrew가 기록한 [사용자 지정 설치 폴더](docs/manual-setup.md#설치-문제-해결)에서 찾습니다. Toolbox로 설치한 WebStorm도 유지합니다. **로그인 정보, 채팅 기록, Chrome 프로필은 옮기지 않습니다.**
 
-Homebrew 밖에서 설치한 명령줄 도구도 그대로 둡니다. devsetup이 직접 실행하는 chezmoi, Git, Git LFS, mise는 항상 Homebrew로 설치합니다.
+아래 위치에서 찾은 명령줄 도구는 유지합니다. 다른 위치의 도구는 Homebrew 버전이 추가로 설치될 수 있습니다. devsetup이 직접 실행하는 chezmoi, Git, Git LFS, mise는 항상 Homebrew로 설치합니다.
 
 - [Bun의 실행 폴더](docs/manual-setup.md#셸과-설정-경로) (기본값 `~/.bun/bin`), `~/.local/bin`, `~/.kimi-code/bin`에 있는 도구 — 터미널에서 설치할 때 Homebrew 패키지도 설치할지 묻습니다. Enter를 누르면 기존 도구만 유지합니다. 질문에 `stays first on PATH`가 있으면 `y`를 입력해도 기존 도구가 먼저 실행됩니다.
 - 다른 방법으로 Homebrew의 `bin`에 넣은 명령 — 예를 들어 Homebrew의 npm으로 전역 설치한 EAS CLI입니다. Homebrew 패키지와 충돌하므로 묻지 않고 유지합니다. [Homebrew 패키지로 바꾸기](docs/manual-setup.md#설치-문제-해결)
