@@ -1633,13 +1633,14 @@ for profile in interactive different zshrc; do
     fail 'install changed Git settings from a replaced profile'
 done
 
-echo 'scenario: a terminal-only login setting is recognized without exposing startup output'
+echo 'scenario: a terminal-only login setting recognizes stdout and stderr without exposing startup output'
 target_git config --global --unset filter.lfs.process
 cat > "$install_home/.zprofile" <<'ZSH'
-if [[ -t 1 ]]; then
+if [[ -t 1 && -t 2 ]]; then
   export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"
   print -r -- startup-marker
   print -r -- startup-marker >&2
+  print -r -- startup-marker >/dev/tty
   if [[ -t 0 ]] || read -t 1 -r reply; then touch "$HOME/unexpected-input"; fi
 fi
 ZSH
@@ -1653,8 +1654,32 @@ cmp "$install_home/.zprofile" "$REPO_ROOT/home/dot_zprofile" || fail 'the termin
 [[ ! -e "$install_home/unexpected-input" ]] || fail 'login probe allowed interactive input'
 if grep -Fq 'startup-marker' "$TEST_ROOT/terminal.out"; then fail 'terminal login probe leaked startup output'; fi
 
-echo 'scenario: an earlier apply can leave an override indistinguishable from one set by the caller'
 target_git config --global --unset filter.lfs.process
+echo 'scenario: a blocked login probe times out before Git configuration with or without a terminal'
+cat > "$install_home/.zshrc.local" <<'ZSH'
+if [[ -t 0 && -t 1 && -t 2 ]]; then
+  print -r -- "$$" > "$HOME/terminal-pid"
+  exec /bin/sleep 12 </dev/tty 2>/dev/tty
+elif [[ ! -t 0 && ! -t 1 && ! -t 2 && ! -e "$HOME/redirected-pid" ]]; then
+  print -r -- "$$" > "$HOME/redirected-pid"
+  exec /bin/sleep 12
+fi
+ZSH
+for connection in terminal redirected; do
+  probe=("$devsetup" install --cli-only)
+  if [[ "$connection" == terminal ]]; then probe=(/usr/bin/script -q /dev/null "${probe[@]}"); fi
+  if env -u GIT_CONFIG_GLOBAL HOME="$install_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" \
+    XDG_STATE_HOME="$install_home/.local/state" "${probe[@]}" </dev/null > "$TEST_ROOT/terminal.out" 2>&1; then
+    fail "install continued after a blocked $connection login"
+  fi
+  grep -Fq 'login profile timed out' "$TEST_ROOT/terminal.out" || fail 'install did not explain the login timeout'
+  [[ -s "$install_home/$connection-pid" ]] || fail "install did not check the $connection login"
+  if kill -0 "$(<"$install_home/$connection-pid")" 2>/dev/null; then fail 'install left a login program running'; fi
+  if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install guessed a Git path after a timeout'; fi
+done
+rm "$install_home/.zshrc.local"
+
+echo 'scenario: an earlier apply can leave an override indistinguishable from one set by the caller'
 printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"' > "$install_home/.zprofile"
 printf 'overwrite\n' | HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/old.gitconfig" \
   in_install_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'standalone apply failed to replace the profile'
