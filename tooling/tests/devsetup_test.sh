@@ -1633,6 +1633,26 @@ for profile in interactive different zshrc; do
     fail 'install changed Git settings from a replaced profile'
 done
 
+echo 'scenario: a terminal-only login setting is recognized without exposing startup output'
+target_git config --global --unset filter.lfs.process
+cat > "$install_home/.zprofile" <<'ZSH'
+if [[ -t 1 ]]; then
+  export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"
+  print -r -- startup-marker
+  print -r -- startup-marker >&2
+  if [[ -t 0 ]] || read -t 1 -r reply; then touch "$HOME/unexpected-input"; fi
+fi
+ZSH
+env HOME="$install_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" \
+  GIT_CONFIG_GLOBAL="$install_home/old.gitconfig" XDG_STATE_HOME="$install_home/.local/state" \
+  /usr/bin/script -q /dev/null /bin/sh -c 'printf "overwrite\n" | "$@"' sh "$devsetup" install --cli-only \
+  </dev/null > "$TEST_ROOT/terminal.out" 2>&1 || fail 'install failed with a terminal-only login setting'
+cmp "$install_home/.zprofile" "$REPO_ROOT/home/dot_zprofile" || fail 'the terminal probe consumed the apply answer'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'install kept the terminal-only login setting'
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] || fail 'install modified the old terminal filter'
+[[ ! -e "$install_home/unexpected-input" ]] || fail 'login probe allowed interactive input'
+if grep -Fq 'startup-marker' "$TEST_ROOT/terminal.out"; then fail 'terminal login probe leaked startup output'; fi
+
 echo 'scenario: an earlier apply can leave an override indistinguishable from one set by the caller'
 target_git config --global --unset filter.lfs.process
 printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"' > "$install_home/.zprofile"
