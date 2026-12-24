@@ -1219,16 +1219,20 @@ cmd_doctor() {
 
 # With an argument, match the inherited path. Otherwise return the first export.
 git_config_from_login() (
-  local exported mode
+  local exported mode result
   unset GIT_CONFIG_GLOBAL
+  # A background job started by a profile can keep a capture pipe open.
+  result="$(mktemp "${TMPDIR:-/tmp}/devsetup-git.XXXXXX")" || return 1
+  trap 'rm -f "$result"' EXIT
   # Replay the original HOME spelling (including symlinks) for the comparison.
   # A terminal may export a different path from a non-interactive login.
   for mode in -lc -lic; do
-    exported="$(run_in_target_home -i HOME="$HOME" PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" \
-        MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 /bin/zsh "$mode" '
+    run_in_target_home -i HOME="$HOME" PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" \
+        MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 /bin/zsh +m "$mode" '
       [[ -n "${GIT_CONFIG_GLOBAL+x}" && "${(t)GIT_CONFIG_GLOBAL}" == *-export* ]] || exit 1
       builtin print -rn -- "$GIT_CONFIG_GLOBAL/" >&3
-    ' 3>&1 >/dev/null </dev/null)" || continue
+    ' 3>"$result" >/dev/null </dev/null || continue
+    exported="$(<"$result")"
     [[ "$exported" == */ ]] || continue
     [[ $# == 0 || "$exported" == "$1/" ]] || continue
     printf '%s' "$exported"
@@ -1240,16 +1244,18 @@ git_config_from_login() (
 # Read the target login settings, including an exported GIT_CONFIG_GLOBAL.
 # A filter scoped to the home checkout will not apply to other repositories.
 setup_git_lfs() (
-  # The new .zshrc may select a different file in .zshrc.local.
-  if [[ "$1" == 1 ]]; then
-    local exported
+  local selected="$1"
+  # A new .zshrc.local may select a file even when the caller had no setting.
+  if [[ "$destination" -ef "$HOME" && -z "$selected" ]]; then
     unset GIT_CONFIG_GLOBAL
-    if exported="$(git_config_from_login)"; then export GIT_CONFIG_GLOBAL="${exported%/}"; fi
+    selected="$(git_config_from_login)" || selected=''
   fi
   local ready git_path="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH"
   ready="$(run_in_target_home -i PATH="$git_path" /bin/zsh -lc '
     builtin cd -q -- "$HOME" || exit 1
     export PATH="$1"
+    # Apply the selection after startup so .zshenv cannot replace an override.
+    if [[ -n "$2" ]]; then export GIT_CONFIG_GLOBAL="${2%/}"; fi
     filter_keys="^filter[.]lfs[.](clean|smudge|process)$"
     has_shared_filter() {
       local filters result=0
@@ -1298,30 +1304,32 @@ setup_git_lfs() (
       GIT_DIR=/dev/null has_shared_filter || exit 1
     fi
     builtin print -r -- ready >&3
-  ' devsetup "$git_path" 3>&1 >/dev/null </dev/null)" || return 1
+  ' devsetup "$git_path" "$selected" 3>&1 >/dev/null </dev/null)" || return 1
   [[ "$ready" != conditional ]] || return 2
   [[ "$ready" == ready ]]
 )
 
 cmd_install() {
-  local mise kept_paths='' failed=0 profile_git_config=0
+  local mise kept_paths='' failed=0 git_config_override=''
   step_failed() { echo "error: $*" >&2; failed=1; }
   setup_paths
   cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
   ( cmd_packages install )
+  # Keep profile probes in this foreground group so Ctrl-C stops installation.
+  trap 'exit 130' INT
   if [[ "$destination" -ef "$HOME" && -n "${GIT_CONFIG_GLOBAL+x}" ]]; then
-    if git_config_from_login "$GIT_CONFIG_GLOBAL" >/dev/null; then
-      profile_git_config=1
-    else
+    if ! git_config_from_login "$GIT_CONFIG_GLOBAL" >/dev/null; then
       # This may be an explicit override or a value from an earlier apply.
+      git_config_override="$GIT_CONFIG_GLOBAL/"
       echo 'Note: Passing through GIT_CONFIG_GLOBAL from this shell. If you already ran apply, rerun install from a fresh terminal to check Git LFS with the new profile.' >&2
     fi
   fi
   cmd_apply kept_paths
+  trap 'exit 130' INT  # apply resets its interrupt handler after writing.
   release_home_lock
   # Configure LFS filters without touching this checkout's hooks or Git identity.
   # Existing filters are the user's choice, for example with --skip-smudge.
-  setup_git_lfs "$profile_git_config" || {
+  setup_git_lfs "$git_config_override" || {
     case $? in
       2) step_failed "Git LFS filters depend on Git includeIf; review the rule before setting shared filters" ;;
       *) step_failed "Git LFS was not set up; run git lfs install --skip-repo" ;;
@@ -1330,8 +1338,6 @@ cmd_install() {
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
   note_login_mise_path
   # The steps below do not need each other, and doctor names what is missing.
-  # A tool can report Ctrl-C as an ordinary failure, so stop for it here.
-  trap 'exit 130' INT
   # Read the target's login settings and select its home config even when a
   # startup file changes directory. Leave network/proxy settings available.
   # Stay non-interactive: ~/.zshrc may hand a terminal to another program.

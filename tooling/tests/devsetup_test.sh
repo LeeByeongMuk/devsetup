@@ -1638,18 +1638,66 @@ done
 [[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] || fail 'install changed a custom Git filter'
 [[ "$(target_git config --file "$install_home/explicit.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install ignored the explicit Git override'
 
-echo 'scenario: the interactive login still exports the same path after apply'
+echo 'scenario: the current home uses the interactive login with or without an inherited setting'
 printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/active.gitconfig"' > "$install_home/.zshrc.local"
-HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/active.gitconfig" \
-  in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with a retained interactive setting'
-[[ "$(target_git config --file "$install_home/active.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install ignored an active login setting'
-if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default despite an active login setting'; fi
+for config in unset inherited; do
+  (
+    unset GIT_CONFIG_GLOBAL
+    if [[ "$config" == inherited ]]; then export GIT_CONFIG_GLOBAL="$install_home/active.gitconfig"; fi
+    HOME="$install_home" in_install_home install --cli-only
+  ) </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail "install failed with $config interactive setting"
+  [[ "$(target_git config --file "$install_home/active.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install ignored an active login setting'
+  if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default despite an active login setting'; fi
+  rm "$install_home/active.gitconfig"
+done
 
-echo 'scenario: the new interactive profile switches to a different Git config'
-printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"' > "$install_home/.zshrc"
+echo 'scenario: an explicit override takes precedence over both login settings'
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/profile.gitconfig"' > "$install_home/.zshenv"
+HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/direct override.gitconfig" \
+  in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with an explicit Git override'
+[[ "$(target_git config --file "$install_home/direct override.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'login startup replaced an explicit Git override'
+[[ ! -e "$install_home/profile.gitconfig" && ! -e "$install_home/active.gitconfig" ]] || fail 'install changed a login setting despite an override'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default despite an explicit override'; fi
+rm "$install_home/.zshenv"
+
+if /bin/zsh -fc 'zmodload zsh/zpty' 2>/dev/null; then
+  echo 'scenario: Ctrl-C during interactive profile detection stops install before apply'
+  printf '%s\n' 'touch "$HOME/probe-start"' 'sleep 5' > "$install_home/.zshrc"
+  env HOME="$install_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" XDG_STATE_HOME="$install_home/.local/state" \
+    GIT_CONFIG_GLOBAL="$install_home/direct.gitconfig" /bin/zsh -f -s "$devsetup" <<'ZSH' || fail 'Ctrl-C did not stop the installer during profile detection'
+zmodload zsh/zpty || exit 1
+devsetup=$1
+zpty -b session 'trap : INT; "$devsetup" install --cli-only; print -r -- $? > "$HOME/probe-exit"'
+repeat 150; do
+  [[ ! -e "$HOME/probe-start" ]] || break
+  sleep 0.05
+done
+[[ -e "$HOME/probe-start" ]] || exit 1
+zpty -w -n session $'\x03'
+repeat 60; do
+  [[ ! -s "$HOME/probe-exit" ]] || break
+  sleep 0.05
+done
+[[ -s "$HOME/probe-exit" && "$(<"$HOME/probe-exit")" == 130 ]]
+ZSH
+fi
+
+echo 'scenario: apply switches Git config without waiting for a background job in the old profile'
+cat > "$install_home/.zshrc" <<'ZSH'
+export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"
+(
+  repeat 100; do
+    [[ "$(<"$HOME/.zshrc")" == *probe-timeout* ]] || exit 0
+    sleep 0.05
+  done
+  touch "$HOME/probe-timeout"
+) &!
+ZSH
 printf '%s\n' 'print -rn -- startup' 'export GIT_CONFIG_GLOBAL="$HOME/new path.gitconfig"' > "$install_home/.zshrc.local"
 printf 'overwrite\n' | HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/old.gitconfig" \
   in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with a changed interactive login setting'
+[[ ! -e "$install_home/probe-timeout" ]] || fail 'install waited for a background job from the old profile'
 [[ "$(target_git config --file "$install_home/new path.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install missed the new login path'
 [[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] || fail 'install changed the old login filter'
 if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install wrote the default instead of the new login path'; fi
