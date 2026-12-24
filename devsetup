@@ -1058,33 +1058,45 @@ cmd_doctor() {
       exec >&3 3>&-
       # Check script launchers without starting clients or printing user paths.
       check_interpreter() {
-        local LC_ALL=C IFS= magic interpreter arg
-        builtin read -r -k 2 -u 0 magic || return 1
-        [[ "$magic" == "#!" ]] || return 0
+        local LC_ALL=C IFS= file="$1" seen magic interpreter arg
+        local -a checked=()
         # macOS splits a shebang on spaces and tabs, regardless of the shell IFS.
         builtin printf -v IFS " \t"
-        builtin read -r -u 0 interpreter arg || [[ -n "$interpreter" ]] || return 1
-        [[ -f "$interpreter" && -x "$interpreter" ]] || return 1
-        # Resolve a simple env shebang. Do not interpret flags or shell code.
-        if [[ "$interpreter" == /usr/bin/env && "$arg" == [[:alnum:]_./]* ]]; then
-          # A CR from CRLF belongs to the command name passed to env.
-          [[ "$arg" != *[[:cntrl:]] ]] || return 1
-          if [[ "$arg" == */* && "$arg" != *[[:blank:]=]* ]]; then
-            [[ -f "$arg" && -x "$arg" ]] || return 1
-          elif [[ "$arg" != *[![:alnum:]_.+-]* ]]; then
-            builtin whence -p -- "$arg" >/dev/null || return 1
+        while [[ -f "$file" && -x "$file" ]]; do
+          [[ -r "$file" ]] || return 0
+          for seen in "${checked[@]}"; do
+            [[ ! "$file" -ef "$seen" ]] || return 1
+          done
+          checked+=("$file")
+          {
+            builtin read -r -k 2 -u 0 magic || return 1
+            [[ "$magic" == "#!" ]] || return 0
+            builtin read -r -u 0 interpreter arg || [[ -n "$interpreter" ]] || return 1
+          } < "$file"
+          file="$interpreter"
+          # Follow simple env commands, including scripts. Never evaluate options or assignments.
+          if [[ "$file" == /usr/bin/env && -n "$arg" && "$arg" != -* && "$arg" != *[[:blank:]=]* ]]; then
+            [[ -x "$file" && "$arg" != *[[:cntrl:]]* ]] || return 1
+            if [[ "$arg" == */* ]]; then
+              file="$arg"
+            else
+              file="$(builtin whence -p -- "$arg")" || return 1
+            fi
           fi
-        fi
+        done
+        return 1
       }
       typeset -a found=()
+      mise_bin=
       for tool in ${(s: :)DEVSETUP_TOOLS}; do
         # The commands hash omits relative PATH entries. Search from the target home.
         bin="$(builtin whence -p -- "$tool")" || continue
         [[ -f "$bin" && -x "$bin" ]] || continue
-        if [[ -r "$bin" ]] && ! check_interpreter < "$bin"; then
+        if ! check_interpreter "$bin"; then
           print -r -- "broken=$tool"
         else
           found+=("$tool")
+          if [[ "$tool" == mise ]]; then mise_bin="$bin"; fi
         fi
       done
       print -r -- "tools=${(j: :)found}"
@@ -1093,10 +1105,10 @@ cmd_doctor() {
         [[ "$dir" != "$HOME/.local/bin" ]] || (( ++local_bin ))
       done
       print -r -- "local_bin=$local_bin"
-      if (( $+commands[mise] )); then
+      if [[ -n "$mise_bin" ]]; then
         java_dir=
         for tool in node pnpm java javac; do
-          bin="$(command mise which "$tool" 2>/dev/null)" || continue
+          bin="$("$mise_bin" which "$tool" 2>/dev/null)" || continue
           [[ -x "$bin" ]] || continue
           flag=--version
           if [[ "$tool" == java || "$tool" == javac ]]; then
@@ -1111,8 +1123,9 @@ cmd_doctor() {
           fi
           # Unix mise shims point at mise itself. Compare inodes to allow
           # version aliases and shims while rejecting unrelated PATH entries.
-          if resolved="$(whence "$tool")" && [[ "$resolved" == /* ]] &&
-            [[ "$resolved" -ef "$bin" || "$resolved" -ef "${commands[mise]}" ]] &&
+          if [[ "$(builtin whence -w -- "$tool")" == "$tool: command" ]] &&
+            resolved="$(builtin whence -p -- "$tool")" &&
+            [[ "$resolved" -ef "$bin" || "$resolved" -ef "$mise_bin" ]] &&
             "$resolved" "$flag" >/dev/null 2>&1; then
             print -r -- "runnable=$tool=$bin"
           fi

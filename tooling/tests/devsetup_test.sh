@@ -1422,6 +1422,7 @@ expect_broken_pipx() {
   done
 }
 for header in "#!$TEST_ROOT/missing-interpreter" '#!/usr/bin/env missing-devsetup-interpreter' \
+    '#!/usr/bin/env missing-devsetup@1' '#!/usr/bin/env @missing-devsetup' \
     '#!/usr/bin/env ./missing-devsetup-interpreter' '#!/usr/bin/env /missing-devsetup-interpreter' '#!/usr/bin/env /bin' \
     $'#!/usr/bin/env sh\r' $'#!/bin/sh\r'; do
   printf '%s\n' "$header" > "$prefix/bin/pipx"
@@ -1452,6 +1453,17 @@ for helper in devsetup-test-helper ./relative-tools/devsetup-test-helper /bin/sh
   printf '#!/usr/bin/env %s\n' "$helper" > "$prefix/bin/pipx"
   run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor rejected a valid env command: $helper"
 done
+echo 'scenario: doctor follows nested env commands and stops on interpreter cycles'
+printf '%s\n' '#!/usr/bin/env devsetup-helper@1' > "$prefix/bin/pipx"
+printf '%s\n' '#!/usr/bin/env devsetup-test-helper' 'touch "$HOME/unexpected-cli-launch"' > "$home/relative-tools/devsetup-helper@1"
+chmod +x "$home/relative-tools/devsetup-helper@1"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a working nested interpreter'
+ln -s devsetup-helper@1 "$home/relative-tools/helper-link"
+for header in '#!/missing-devsetup-interpreter' '#!/usr/bin/env missing-devsetup' '#!/usr/bin/env helper-link'; do
+  printf '%s\n' "$header" > "$home/relative-tools/devsetup-test-helper"
+  expect_broken_pipx
+done
+printf '%s\n' '#!/bin/sh' > "$home/relative-tools/devsetup-test-helper"
 chmod -x "$home/relative-tools/devsetup-test-helper"
 printf '%s\n' '#!/usr/bin/env ./relative-tools/devsetup-test-helper' > "$prefix/bin/pipx"
 expect_broken_pipx
@@ -1868,6 +1880,13 @@ mv "$home/other-jdk/javac" "$home/test-runtimes/javac"
 echo 'scenario: doctor accepts mise shims and detects a shadowed tool in a non-login shell'
 mkdir "$home/test-shims" "$home/test-shadow"
 for tool in node pnpm java javac; do ln -s "$prefix/bin/mise" "$home/test-shims/$tool"; done
+ln -s "$prefix/bin" "$home/relative-bin"
+for dir in test-runtimes test-shims; do
+  printf 'path=(%s relative-bin "$HOME/.local/bin" /usr/bin /bin /usr/sbin /sbin)\n' "$dir" > "$home/.zprofile.local"
+  cp "$home/.zprofile.local" "$home/.zshrc.local"
+  run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor rejected relative PATH entries for mise and $dir"
+done
+rm "$home/.zprofile.local"
 printf '%s\n' 'path=("$HOME/test-shims" $path)' > "$home/.zshrc.local"
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected working mise shims'
 printf '#!/bin/sh\nexit 0\n' > "$home/test-shadow/node"
