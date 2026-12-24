@@ -1568,6 +1568,33 @@ in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 |
 [[ ! -e "$install_home/lfs-installed" ]] || fail 'install replaced the existing Git LFS filters'
 target_git config --global --unset filter.lfs.smudge
 
+echo 'scenario: a filter active only in another checkout keeps its precedence'
+project="$install_home/work/project"
+rules="$install_home/config rules"
+mkdir -p "$project" "$rules"
+target_git init -q --template= "$project"
+target_git config --global include.path 'config rules/shared'
+target_git config --file "$rules/shared" 'includeIf.gitdir:~/work/.path' 'work settings'
+target_git config --file "$rules/work settings" filter.lfs.process custom
+[[ "$(target_git -C "$project" config --get filter.lfs.process)" == custom ]] || fail 'the work rule did not match'
+cp "$install_home/.gitconfig" "$TEST_ROOT/work.gitconfig"
+if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then
+  fail 'install ignored a conditional filter outside the home checkout'
+fi
+grep -Fq 'Git LFS filters depend on Git includeIf' "$TEST_ROOT/install.out" || fail 'install missed the work filter'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'conditional filters held back doctor'
+[[ ! -e "$install_home/lfs-installed" ]] || fail 'install tried to override a filter in another checkout'
+cmp "$install_home/.gitconfig" "$TEST_ROOT/work.gitconfig" || fail 'install modified conditional Git settings'
+[[ "$(target_git -C "$project" config --get filter.lfs.process)" == custom ]] || fail 'the work filter lost precedence'
+
+echo 'scenario: an unrelated conditional setting does not block shared Git LFS setup'
+target_git config --file "$rules/work settings" --unset filter.lfs.process
+target_git config --file "$rules/work settings" color.ui auto
+in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'an unrelated includeIf blocked LFS setup'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'shared Git LFS setup was skipped'
+target_git config --global --unset include.path
+target_git config --global --unset filter.lfs.process
+
 echo 'scenario: a home repository cannot mask missing global LFS setup in the target login shell'
 target_git init -q --template=
 target_git config --local filter.lfs.process local-only

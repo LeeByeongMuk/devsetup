@@ -1191,16 +1191,46 @@ setup_git_lfs() {
   ready="$(run_in_target_home -i PATH="$git_path" /bin/zsh -lc '
     builtin cd -q -- "$HOME" || exit 1
     export PATH="$1"
+    filter_keys="^filter[.]lfs[.](clean|smudge|process)$"
     has_shared_filter() {
       local filters result=0
-      filters="$(command git config --show-scope --name-only --get-regexp "^filter[.]lfs[.](clean|smudge|process)$")" || result=$?
+      filters="$(command git config --show-scope --name-only --get-regexp "$filter_keys")" || result=$?
       (( result <= 1 )) || exit "$result"
       /usr/bin/grep -Eq "^(global|system)[[:space:]]" <<< "$filters"
+    }
+    # A rule for another checkout is inactive here. Inspect only the files
+    # named by includeIf, without printing paths or reading filter values.
+    has_conditional_filter() {
+      local IFS= entries origin entry file seen newline result=0
+      local -a scope=()
+      if (( $# )); then
+        scope=(--file "$1")
+        command git config "${scope[@]}" --includes --name-only --get-regexp "$filter_keys" >/dev/null && return 0
+        (( $? == 1 )) || exit 1
+      fi
+      entries="$(command git config "${scope[@]}" --includes --show-origin --null --type=path \
+        --get-regexp "^includeif[.].*[.]path$")" || result=$?
+      (( result <= 1 )) || exit "$result"
+      # Git separates the origin and each key/value pair with NULs, even
+      # for paths containing whitespace. Relative paths belong to the origin.
+      builtin printf -v newline "\n"
+      while builtin read -r -d "" origin && builtin read -r -d "" entry; do
+        [[ "$origin" == file:* ]] || continue
+        origin="${origin#file:}"
+        file="${entry#*$newline}"
+        [[ "$file" == /* ]] || file="${origin:h}/$file"
+        [[ -f "$file" ]] || continue
+        for seen in "$@"; do
+          [[ ! "$file" -ef "$seen" ]] || continue 2
+        done
+        has_conditional_filter "$file" "$@" && return 0
+      done <<< "$entries"
+      return 1
     }
     # A gitdir or onbranch includeIf can appear global only in the home
     # checkout. Probe without repository discovery, keeping the login paths.
     if ! GIT_DIR=/dev/null has_shared_filter; then
-      if has_shared_filter; then
+      if has_shared_filter || GIT_DIR=/dev/null has_conditional_filter; then
         # Installing global defaults could override that conditional choice.
         builtin print -r -- conditional >&3
         exit 0
