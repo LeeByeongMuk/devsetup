@@ -162,7 +162,8 @@ check_bundle_env() {
 # packages absent from this one group. brew.env is loaded after our exports.
 guard_bundle_env() {
   local prefix="$1" config="${HOMEBREW_XDG_CONFIG_HOME:-}"
-  local skip_brew="$kept_brew" skip_cask="$kept_cask" skip_mas=''
+  local skip_brew="$kept_brew" skip_cask="${HOMEBREW_BUNDLE_CASK_SKIP:-}" skip_mas=''
+  [[ -z "$kept_cask" ]] || skip_cask+=" $kept_cask"
   unset HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP HOMEBREW_BUNDLE_INSTALL_CLEANUP
   # The first two files can redirect the user file unless XDG_CONFIG_HOME wins.
   check_bundle_env /etc/homebrew/brew.env
@@ -170,6 +171,9 @@ guard_bundle_env() {
   config="${XDG_CONFIG_HOME:-$config}"
   if [[ -n "$config" ]]; then config="$config/homebrew"; else config="$HOME/.homebrew"; fi
   check_bundle_env "$config/brew.env"
+  if [[ "$group" == optional && "$action" == install ]]; then
+    optional_skip=" ${skip_cask//[[:space:]]/ } "
+  fi
 }
 
 # Homebrew stores a per-cask --appdir, including values from its environment.
@@ -205,11 +209,13 @@ keep_app() {
 }
 
 scan_apps() {
-  local kind token _ editor=0
+  local kind token _ editor=0 kept_before="$kept_cask"
   kept_cask='' missing_apps='' code=''
   while IFS='"' read -r kind token _ || [[ -n "$kind" ]]; do
     if [[ "$kind" == 'vscode ' ]]; then editor=1; continue; fi
     [[ "$kind" == 'cask ' ]] || continue
+    # Recheck apps we kept even though Bundle also skipped them.
+    if [[ "$optional_skip" == *" $token "* && " $kept_before" != *" $token "* ]]; then continue; fi
     case "$token" in
       slack) keep_app "$token" Slack ;;
       google-chrome) keep_app "$token" "Google Chrome" ;;
@@ -354,7 +360,7 @@ keep_tools() {
 
 cmd_packages() {
   local action="${1:-}" group="${2:-base}" brewfile brew prefix kept_brew='' kept_cask=''
-  local apps_dir="${DEVSETUP_APPS_DIR:-/Applications}" code='' missing_apps=''
+  local apps_dir="${DEVSETUP_APPS_DIR:-/Applications}" code='' missing_apps='' optional_skip=''
   local -a bundle=(bundle "$action" --no-upgrade)
   case "$action" in
     check|install) ;;

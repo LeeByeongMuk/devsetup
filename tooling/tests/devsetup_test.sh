@@ -140,6 +140,9 @@ fi
 if [ "${last##*/}" = Brewfile.optional ] && [ "$2" = install ] && [ -n "${DEVSETUP_TEST_PROVISION_GHOSTTY:-}" ]; then
   mv "$DEVSETUP_TEST_PROVISION_GHOSTTY" "$DEVSETUP_APPS_DIR/Ghostty.app" || exit 1
 fi
+if [ -n "${DEVSETUP_TEST_MOVE_RECTANGLE:-}" ]; then
+  mv "$DEVSETUP_APPS_DIR/Rectangle.app" "$DEVSETUP_TEST_MOVE_RECTANGLE" || exit 1
+fi
 if [ "$1" = bundle ] && [ "$2" = install ]; then
   [ -z "${HOMEBREW_BUNDLE_INSTALL_CLEANUP+x}${HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+x}" ] || exit 1
 fi
@@ -213,6 +216,9 @@ mkdir -p "$custom_apps" "$receipt"
 mv "$DEVSETUP_APPS_DIR/Slack.app" "$custom_apps/"
 if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'a receipt hid a missing app'; fi
 grep -Fq 'Slack.app' "$TEST_ROOT/error" || fail 'check did not identify the missing app'
+if HOMEBREW_BUNDLE_CASK_SKIP=slack run_apps install > "$TEST_ROOT/error" 2>&1; then
+  fail 'an installation opt-out hid a missing required app'
+fi
 printf '{"explicit":{"appdir":"%s"},"env":{"appdir":"/unused"}}\n' "$custom_apps" > "$receipt/config.json"
 run_apps check || fail 'the explicit Homebrew app directory was ignored'
 printf '{"env":{"appdir":"%s"}}\n' "$custom_apps" > "$receipt/config.json"
@@ -230,11 +236,31 @@ for action in check install; do
   fi
   grep -Fqx 'error: missing app bundles: Ghostty.app' "$TEST_ROOT/error" || fail "optional $action missed Ghostty"
 done
+echo 'scenario: only optional installation honors explicit app opt-outs'
+optional_packages() {
+  env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages "$1" optional > "$TEST_ROOT/error" 2>&1
+}
+HOMEBREW_BUNDLE_CASK_SKIP=ghostty optional_packages install || fail 'install rejected a skipped optional app'
+if HOMEBREW_BUNDLE_CASK_SKIP=ghostty optional_packages check; then fail 'an opt-out hid a missing optional app'; fi
+if HOMEBREW_BUNDLE_CASK_SKIP=ghostty-beta optional_packages install; then fail 'an unrelated opt-out hid Ghostty'; fi
+mkdir -p "$HOME/.homebrew"
+echo 'HOMEBREW_BUNDLE_CASK_SKIP+= ghostty' > "$HOME/.homebrew/brew.env"
+optional_packages install || fail 'install ignored an optional app opt-out in brew.env'
+if optional_packages check; then fail 'brew.env hid a missing optional app'; fi
+echo 'HOMEBREW_BUNDLE_CASK_SKIP=github rectangle' > "$HOME/.homebrew/brew.env"
+if HOMEBREW_BUNDLE_CASK_SKIP=ghostty optional_packages install; then fail 'a superseded opt-out hid Ghostty'; fi
+rm "$HOME/.homebrew/brew.env"
+
 env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_TEST_PROVISION_GHOSTTY="$TEST_ROOT/new-ghostty" \
   "$devsetup" packages install optional 2> /dev/null || fail 'install did not recheck newly installed optional apps'
 env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check optional 2> /dev/null
 has_argument "--file=$REPO_ROOT/Brewfile.optional" || fail 'optional group selected the wrong file'
 has_argument 'skip= ghostty github rectangle ' || fail 'did not keep existing optional apps'
+if DEVSETUP_TEST_MOVE_RECTANGLE="$TEST_ROOT/moved-rectangle" optional_packages install; then
+  fail 'the automatic Bundle skip hid an app that disappeared during installation'
+fi
+grep -Fqx 'error: missing app bundles: Rectangle.app' "$TEST_ROOT/error" || fail 'install did not recheck a kept app'
+mv "$TEST_ROOT/moved-rectangle" "$DEVSETUP_APPS_DIR/Rectangle.app"
 
 echo 'scenario: custom Brewfiles use the command name and reject unmapped app bundles'
 custom_repo="$TEST_ROOT/custom packages"

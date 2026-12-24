@@ -113,6 +113,7 @@ devsetup은 `~/.config/git/ignore`와 `~/.config/ghostty/`의 설정과 테마�
 - **chezmoi의 `unknown flag`** — [chezmoi 2.71.0](https://github.com/twpayne/chezmoi/releases/tag/v2.71.0) 이상이 필요합니다. `brew update && brew upgrade chezmoi` 후 다시 실행하세요. `command -v chezmoi`가 여전히 예전 설치본을 가리키면 `CHEZMOI_BIN="$(brew --prefix)/bin/chezmoi" ./devsetup status`로 사용할 파일을 지정하세요.
 - **`Bundle cleanup settings` 오류** — 다른 그룹의 패키지가 삭제되지 않도록 설치를 중단합니다. 표시된 [brew.env](https://docs.brew.sh/Manpage#environment)에서 `HOMEBREW_BUNDLE_INSTALL_CLEANUP`과 `HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP`을 확인하세요.
 - **`cannot preserve existing apps or tools` 오류** — 표시된 brew.env가 건너뛸 목록을 새 값으로 바꿔서, 유지하려던 앱이나 도구가 다시 설치될 수 있을 때 중단합니다. 오류에 나온 `HOMEBREW_BUNDLE_CASK_SKIP` 또는 `HOMEBREW_BUNDLE_BREW_SKIP` 줄을 지우거나 `+=`로 바꿔 값을 덧붙이세요.
+- `packages install optional`은 `HOMEBREW_BUNDLE_CASK_SKIP`으로 설치에서 제외한 선택 앱이 없어도 계속합니다. 이미 있던 앱은 설치 후에도 확인합니다.
 - **`Bundle skip settings hide packages` 오류** — `packages check`와 `doctor`는 건너뛰도록 설정한 패키지도 필수 항목으로 확인합니다. 표시된 brew.env의 건너뛸 목록에서 해당 패키지를 빼세요.
 - **`missing app bundles` 오류** — Homebrew에 설치 기록이 있어도 실제 앱이 없으면 검사에 실패합니다. 삭제된 앱은 휴지통에서 복원하거나 해당 앱만 다시 설치하세요. Homebrew의 `--appdir`로 지정한 폴더는 자동으로 확인합니다. 앱을 직접 다른 폴더에 모아 뒀다면 `DEVSETUP_APPS_DIR="/Volumes/Work/Apps" ./devsetup packages check apps`처럼 경로를 지정하세요. 이 값은 `/Applications` 대신 검색할 폴더만 바꿉니다.
 - **`VS Code is missing its code launcher` 오류** — VS Code를 다시 설치한 뒤 `./devsetup packages install apps`를 실행하세요.
