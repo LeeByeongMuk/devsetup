@@ -1386,6 +1386,20 @@ for tool in node pnpm java javac; do
     grep -Fxq "ok: $label runs the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool in $label"
   done
 done
+echo 'scenario: doctor catches missing script interpreters without starting clients'
+mv "$prefix/bin/pipx" "$prefix/bin/pipx.saved"
+for header in "#!$TEST_ROOT/missing-interpreter" '#!/usr/bin/env missing-devsetup-interpreter'; do
+  printf '%s\n' "$header" > "$prefix/bin/pipx"
+  chmod +x "$prefix/bin/pipx"
+  if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a broken pipx interpreter'; fi
+  for label in "${shell_labels[@]}"; do
+    grep -Fqx "error: $label cannot find a working interpreter for pipx" "$TEST_ROOT/doctor.out" || fail "doctor missed a broken pipx in $label"
+  done
+done
+printf '%s\n' '#!/usr/bin/env sh' 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/pipx"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a valid env shebang'
+[[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor executed a CLI while checking its interpreter'
+mv "$prefix/bin/pipx.saved" "$prefix/bin/pipx"
 if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without the base packages'; fi
 grep -Fqx 'error: base packages are missing; run ./devsetup packages check base' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing base packages'
 

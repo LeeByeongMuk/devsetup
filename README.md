@@ -83,7 +83,7 @@ cd devsetup
 2. 홈 설정을 적용합니다.
 3. [설치 스크립트](tooling/scripts/install-runtimes.zsh)가 `mise install`로 [기본 버전](home/dot_config/mise/config.toml)의 Node.js, pnpm, JDK를 설치합니다.
 4. 필수 앱, 글꼴, 확장을 설치합니다.
-5. `doctor`가 각 셸에서 필수 명령과 `node`, `pnpm`, `java`, `javac`의 경로와 실행 여부를 확인합니다.
+5. `doctor`가 각 셸에서 필수 명령의 경로와 실행 권한, 스크립트의 인터프리터를 확인합니다. 계정 클라이언트는 실행하지 않습니다. `node`, `pnpm`, `java`, `javac`는 버전 명령까지 실행합니다.
 
 기본 도구 설치에 실패하거나 홈 설정 적용을 멈추면 설치를 바로 끝냅니다. Git LFS, 런타임, 앱 설치는 실패해도 나머지 단계를 계속하고 마지막에 종료 코드 1을 반환합니다. `error`로 표시된 원인을 해결한 뒤 다시 실행하세요.
 

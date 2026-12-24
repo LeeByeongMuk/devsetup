@@ -1050,10 +1050,27 @@ cmd_doctor() {
         DEVSETUP_TOOLS="${cli[*]}" zsh "$mode" '
       builtin cd -q -- "$HOME" || exit 1
       exec >&3 3>&-
-      # Resolve commands without starting clients or printing user paths.
+      # Check script launchers without starting clients or printing user paths.
+      check_interpreter() {
+        local LC_ALL=C magic interpreter arg
+        IFS= builtin read -r -k 2 -u 0 magic || return 1
+        [[ "$magic" == "#!" ]] || return 0
+        builtin read -r -u 0 interpreter arg || [[ -n "$interpreter" ]] || return 1
+        [[ -f "$interpreter" && -x "$interpreter" ]] || return 1
+        # Resolve a simple env shebang. Do not interpret flags or shell code.
+        if [[ "$interpreter" == /usr/bin/env && "$arg" == [[:alnum:]_]* && "$arg" != *[![:alnum:]_.+-]* ]]; then
+          [[ -x "${commands[$arg]-}" ]] || return 1
+        fi
+      }
       typeset -a found=()
       for tool in ${(s: :)DEVSETUP_TOOLS}; do
-        if [[ "${commands[$tool]-}" == /* && -x "${commands[$tool]}" ]]; then found+=("$tool"); fi
+        bin="${commands[$tool]-}"
+        [[ "$bin" == /* && -f "$bin" && -x "$bin" ]] || continue
+        if [[ -r "$bin" ]] && ! check_interpreter < "$bin"; then
+          print -r -- "broken=$tool"
+        else
+          found+=("$tool")
+        fi
       done
       print -r -- "tools=${(j: :)found}"
       local_bin=0
@@ -1093,7 +1110,11 @@ cmd_doctor() {
     missing=0
     for tool in "${cli[@]}"; do
       if [[ " $found " != *" $tool "* ]]; then
-        bad "$label does not find $tool"
+        if grep -Fxq "broken=$tool" <<< "$output"; then
+          bad "$label cannot find a working interpreter for $tool"
+        else
+          bad "$label does not find $tool"
+        fi
         missing=1
       fi
     done
