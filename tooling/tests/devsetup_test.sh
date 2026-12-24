@@ -1339,6 +1339,7 @@ tools="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes"
 config="${MISE_GLOBAL_CONFIG_FILE:-${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}/config.toml}"
 case "${0##*/}" in node|pnpm|java|javac) exec "$tools/${0##*/}" "$@" ;; esac
 case "$1" in
+  --version) echo '2026.12.16' ;;
   activate) echo 'path=("${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes" $path)' ;;
   install)
     [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ -x "$tools/node" ] || exit 1
@@ -1948,9 +1949,16 @@ for hashed in '$HOME/test-runtimes/node' 'test-runtimes/node' '$HOME/test-shims/
   printf 'hash node="%s"\n' "$hashed" > "$home/.zshrc.local"
   run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a working mise command hash'
 done
+echo 'scenario: doctor accepts a literal runtime alias without interpreting shell expressions'
+ln -s "$home/test-runtimes/node" "$prefix/alias-node"
+printf '%s\n' 'alias node="$HOMEBREW_PREFIX/alias-node"' > "$home/.zshrc.local"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a literal alias for the managed runtime'
 printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' > "$home/test-shadow/node"
 chmod +x "$home/test-shadow/node"
 for shadow in 'hash node="$HOME/test-shadow/node"' 'hash node="$HOME/missing/node"' \
+    'alias node="$HOMEBREW_PREFIX/bin/mise"' \
+    'alias node="$HOMEBREW_PREFIX/alias-node --version"' 'alias node="test-runtimes/node"' \
+    'alias node="$HOMEBREW_PREFIX/alias-node; touch \"\$HOME/unexpected-cli-launch\""' \
     'alias node="$HOME/test-shadow/node"' 'node() { touch "$HOME/unexpected-cli-launch"; }'; do
   printf '%s\n' "$shadow" > "$home/.zshrc.local"
   if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a shadowed or missing Node command'; fi
