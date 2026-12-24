@@ -1388,14 +1388,19 @@ for tool in node pnpm java javac; do
 done
 echo 'scenario: doctor catches missing script interpreters without starting clients'
 mv "$prefix/bin/pipx" "$prefix/bin/pipx.saved"
-for header in "#!$TEST_ROOT/missing-interpreter" '#!/usr/bin/env missing-devsetup-interpreter' \
-    $'#!/usr/bin/env sh\r' $'#!/bin/sh\r'; do
-  printf '%s\n' "$header" > "$prefix/bin/pipx"
-  chmod +x "$prefix/bin/pipx"
+expect_broken_pipx() {
+  local label
   if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a broken pipx interpreter'; fi
   for label in "${shell_labels[@]}"; do
     grep -Fqx "error: $label cannot find a working interpreter for pipx" "$TEST_ROOT/doctor.out" || fail "doctor missed a broken pipx in $label"
   done
+}
+for header in "#!$TEST_ROOT/missing-interpreter" '#!/usr/bin/env missing-devsetup-interpreter' \
+    '#!/usr/bin/env ./missing-devsetup-interpreter' '#!/usr/bin/env /missing-devsetup-interpreter' '#!/usr/bin/env /bin' \
+    $'#!/usr/bin/env sh\r' $'#!/bin/sh\r'; do
+  printf '%s\n' "$header" > "$prefix/bin/pipx"
+  chmod +x "$prefix/bin/pipx"
+  expect_broken_pipx
 done
 printf '%s\n' '#!/usr/bin/env sh' 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/pipx"
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a valid env shebang'
@@ -1406,6 +1411,25 @@ for header in '#!/usr/bin/env sh' $'#!/usr/bin/env\tsh' '#!/usr/bin/env -S sh -e
   run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'a custom IFS broke a valid env shebang'
 done
 rm "$home/.zshenv"
+
+echo 'scenario: doctor follows relative PATH entries in the target home for tools and env'
+mkdir "$home/relative-tools"
+printf '%s\n' 'export PATH="relative-tools:$PATH"' > "$home/.zprofile.local"
+cp "$home/.zprofile.local" "$home/.zshrc.local"
+printf '%s\n' '#!/missing-devsetup-interpreter' > "$home/relative-tools/pipx"
+chmod +x "$home/relative-tools/pipx"
+expect_broken_pipx
+chmod -x "$home/relative-tools/pipx"
+printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' > "$home/relative-tools/devsetup-test-helper"
+chmod +x "$home/relative-tools/devsetup-test-helper"
+for helper in devsetup-test-helper ./relative-tools/devsetup-test-helper /bin/sh; do
+  printf '#!/usr/bin/env %s\n' "$helper" > "$prefix/bin/pipx"
+  run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor rejected a valid env command: $helper"
+done
+chmod -x "$home/relative-tools/devsetup-test-helper"
+printf '%s\n' '#!/usr/bin/env ./relative-tools/devsetup-test-helper' > "$prefix/bin/pipx"
+expect_broken_pipx
+rm "$home/.zprofile.local" "$home/.zshrc.local"
 [[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor executed a CLI while checking its interpreter'
 mv "$prefix/bin/pipx.saved" "$prefix/bin/pipx"
 if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without the base packages'; fi

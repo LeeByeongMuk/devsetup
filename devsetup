@@ -1060,18 +1060,21 @@ cmd_doctor() {
         builtin read -r -u 0 interpreter arg || [[ -n "$interpreter" ]] || return 1
         [[ -f "$interpreter" && -x "$interpreter" ]] || return 1
         # Resolve a simple env shebang. Do not interpret flags or shell code.
-        if [[ "$interpreter" == /usr/bin/env && "$arg" == [[:alnum:]_]* ]]; then
+        if [[ "$interpreter" == /usr/bin/env && "$arg" == [[:alnum:]_./]* ]]; then
           # A CR from CRLF belongs to the command name passed to env.
           [[ "$arg" != *[[:cntrl:]] ]] || return 1
-          if [[ "$arg" != *[![:alnum:]_.+-]* ]]; then
-            [[ -x "${commands[$arg]-}" ]] || return 1
+          if [[ "$arg" == */* && "$arg" != *[[:blank:]=]* ]]; then
+            [[ -f "$arg" && -x "$arg" ]] || return 1
+          elif [[ "$arg" != *[![:alnum:]_.+-]* ]]; then
+            builtin whence -p -- "$arg" >/dev/null || return 1
           fi
         fi
       }
       typeset -a found=()
       for tool in ${(s: :)DEVSETUP_TOOLS}; do
-        bin="${commands[$tool]-}"
-        [[ "$bin" == /* && -f "$bin" && -x "$bin" ]] || continue
+        # The commands hash omits relative PATH entries. Search from the target home.
+        bin="$(builtin whence -p -- "$tool")" || continue
+        [[ -f "$bin" && -x "$bin" ]] || continue
         if [[ -r "$bin" ]] && ! check_interpreter < "$bin"; then
           print -r -- "broken=$tool"
         else
