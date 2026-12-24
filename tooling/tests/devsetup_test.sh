@@ -1644,6 +1644,15 @@ HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/active.gitconfig" \
   in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with a retained interactive setting'
 [[ "$(target_git config --file "$install_home/active.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install ignored an active login setting'
 if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default despite an active login setting'; fi
+
+echo 'scenario: the new interactive profile switches to a different Git config'
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"' > "$install_home/.zshrc"
+printf '%s\n' 'print -rn -- startup' 'export GIT_CONFIG_GLOBAL="$HOME/new path.gitconfig"' > "$install_home/.zshrc.local"
+printf 'overwrite\n' | HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/old.gitconfig" \
+  in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with a changed interactive login setting'
+[[ "$(target_git config --file "$install_home/new path.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install missed the new login path'
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] || fail 'install changed the old login filter'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install wrote the default instead of the new login path'; fi
 rm "$install_home/.zshrc.local"
 
 touch "$install_home/lfs-broken"

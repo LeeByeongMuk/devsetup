@@ -1217,9 +1217,9 @@ cmd_doctor() {
   echo "All doctor checks passed."
 }
 
-# Probe the login settings without inheriting the path we are checking.
+# With an argument, match the inherited path. Otherwise return the first export.
 git_config_from_login() (
-  local inherited="$GIT_CONFIG_GLOBAL" exported mode
+  local exported mode
   unset GIT_CONFIG_GLOBAL
   # Replay the original HOME spelling (including symlinks) for the comparison.
   # A terminal may export a different path from a non-interactive login.
@@ -1229,7 +1229,10 @@ git_config_from_login() (
       [[ -n "${GIT_CONFIG_GLOBAL+x}" && "${(t)GIT_CONFIG_GLOBAL}" == *-export* ]] || exit 1
       builtin print -rn -- "$GIT_CONFIG_GLOBAL/" >&3
     ' 3>&1 >/dev/null </dev/null)" || continue
-    [[ "$exported" != "$inherited/" ]] || return 0
+    [[ "$exported" == */ ]] || continue
+    [[ $# == 0 || "$exported" == "$1/" ]] || continue
+    printf '%s' "$exported"
+    return 0
   done
   return 1
 )
@@ -1237,8 +1240,12 @@ git_config_from_login() (
 # Read the target login settings, including an exported GIT_CONFIG_GLOBAL.
 # A filter scoped to the home checkout will not apply to other repositories.
 setup_git_lfs() (
-  # A kept profile or .zshrc.local may still export the original path.
-  if [[ "$1" == 1 ]] && ! git_config_from_login; then unset GIT_CONFIG_GLOBAL; fi
+  # The new .zshrc may select a different file in .zshrc.local.
+  if [[ "$1" == 1 ]]; then
+    local exported
+    unset GIT_CONFIG_GLOBAL
+    if exported="$(git_config_from_login)"; then export GIT_CONFIG_GLOBAL="${exported%/}"; fi
+  fi
   local ready git_path="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH"
   ready="$(run_in_target_home -i PATH="$git_path" /bin/zsh -lc '
     builtin cd -q -- "$HOME" || exit 1
@@ -1303,7 +1310,7 @@ cmd_install() {
   cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
   ( cmd_packages install )
   if [[ "$destination" -ef "$HOME" && -n "${GIT_CONFIG_GLOBAL+x}" ]]; then
-    if git_config_from_login; then
+    if git_config_from_login "$GIT_CONFIG_GLOBAL" >/dev/null; then
       profile_git_config=1
     else
       # This may be an explicit override or a value from an earlier apply.
