@@ -1058,8 +1058,8 @@ cmd_doctor() {
       exec >&3 3>&-
       # Check script launchers without starting clients or printing user paths.
       check_interpreter() {
-        local LC_ALL=C IFS= file="$1" seen magic interpreter option arg dir candidate
-        local -a checked=() alternatives=()
+        local LC_ALL=C IFS= file="$1" seen magic interpreter arg dir candidate changed_path
+        local -a checked=() alternatives=() fields=()
         # macOS splits a shebang on spaces and tabs, regardless of the shell IFS.
         builtin printf -v IFS " \t"
         while [[ -f "$file" && -x "$file" ]]; do
@@ -1086,19 +1086,37 @@ cmd_doctor() {
           if [[ "$file" == /usr/bin/env ]]; then
             # With no utility, env receives the script itself as its command.
             [[ -n "$arg" && "$arg" != *[[:cntrl:]] ]] || return 1
-            case "$arg" in
-              -S|--) return 1 ;;
-              -S[[:blank:]]*|--[[:blank:]]*)
-                builtin read -r -u 0 option arg <<< "$arg" || return 1
-                [[ -n "$arg" ]] || return 1
-                # A split string can include quotes, escapes or substitutions.
-                if [[ "$option" == -S && "${arg%%[[:blank:]]*}" == *[^[:alnum:]_./@+:-]* ]]; then
-                  continue
-                fi
-                ;;
-            esac
-            arg="${arg%%[[:blank:]]*}"
-            [[ "$arg" != -* && "$arg" != *=* ]] || continue
+            builtin read -r -u 0 -A fields <<< "$arg" || return 1
+            changed_path=0
+            while (( $#fields )); do
+              case "$fields[1]" in
+                --) builtin shift fields; break ;;
+                -S)
+                  builtin shift fields
+                  (( $#fields )) || return 1
+                  # Do not expand a quoted, escaped or computed split string.
+                  [[ "$fields[1]" != *[^[:alnum:]_./@+:=-]* ]] || continue 2
+                  ;;
+                -u)
+                  (( $#fields > 1 )) || return 1
+                  [[ "$fields[2]" != PATH ]] || changed_path=1
+                  builtin shift 2 fields
+                  ;;
+                -i|-) changed_path=1; builtin shift fields ;;
+                -v) builtin shift fields ;;
+                -*) continue 2 ;;
+                *) break ;;
+              esac
+            done
+            # env consumes name=value arguments before looking up the utility.
+            while (( $#fields )) && [[ "$fields[1]" == *=* ]]; do
+              [[ "$fields[1]" != PATH=* ]] || changed_path=1
+              builtin shift fields
+            done
+            (( $#fields )) || return 1
+            arg="$fields[1]"
+            # A modified PATH may select a different utility. Explicit paths still work.
+            (( ! changed_path )) || [[ "$arg" == */* ]] || continue
             [[ -x "$file" && "$arg" != *[[:cntrl:]]* ]] || return 1
             if [[ "$arg" == */* ]]; then
               file="$arg"
