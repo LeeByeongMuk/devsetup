@@ -1340,7 +1340,7 @@ config="${MISE_GLOBAL_CONFIG_FILE:-${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.
 case "${0##*/}" in node|pnpm|java|javac) exec "$tools/${0##*/}" "$@" ;; esac
 case "$1" in
   --version) echo '2026.12.16' ;;
-  activate) echo 'path=("${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes" $path)' ;;
+  activate) echo 'export PATH="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes:$PATH"' ;;
   install)
     [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ -x "$tools/node" ] || exit 1
     [ -z "${MISE_NODE_VERSION:-}${MISE_PYTHON_VERSION:-}" ] || exit 1
@@ -1453,6 +1453,18 @@ for header in '#!/usr/bin/env sh' $'#!/usr/bin/env\tsh' '#!/usr/bin/env sh -e' \
   printf '%s\n' "$header" 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/pipx"
   run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'a custom IFS broke a valid env shebang'
 done
+rm "$home/.zshenv"
+
+echo 'scenario: ksh-style zsh arrays do not change env parsing or truncate the tool list'
+printf '%s\n' 'setopt KSH_ARRAYS' > "$home/.zshenv"
+printf '%s\n' '#!/usr/bin/env sh' 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/pipx"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'ksh arrays hid tools with valid interpreters'
+for label in "${shell_labels[@]}"; do
+  grep -Fqx "ok: $label finds Homebrew and all required CLI tools" "$TEST_ROOT/doctor.out" || fail "ksh arrays truncated the list in $label"
+done
+printf '%s\n' '#!/usr/bin/env -u TMPDIR FOO=bar missing-devsetup' > "$prefix/bin/pipx"
+expect_broken_pipx
+[[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor started a CLI with ksh arrays enabled'
 rm "$home/.zshenv"
 
 echo 'scenario: doctor follows relative PATH entries in the target home for tools and env'

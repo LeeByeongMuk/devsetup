@@ -1058,6 +1058,8 @@ cmd_doctor() {
       exec >&3 3>&-
       # Check script launchers without starting clients or printing user paths.
       check_interpreter() {
+        # Use one-based indices even if the target shell enabled KSH_ARRAYS.
+        builtin emulate -L zsh
         local LC_ALL=C IFS= file="$1" seen magic interpreter arg dir candidate changed_path
         local -a checked=() alternatives=() fields=()
         # macOS splits a shebang on spaces and tabs, regardless of the shell IFS.
@@ -1146,7 +1148,7 @@ cmd_doctor() {
           if [[ "$tool" == mise ]]; then mise_bin="$bin"; fi
         fi
       done
-      print -r -- "tools=${(j: :)found}"
+      print -r -- "tools=${(j: :)found[@]}"
       local_bin=0
       for dir in "${path[@]}"; do
         [[ "$dir" != "$HOME/.local/bin" ]] || (( ++local_bin ))

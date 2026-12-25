@@ -88,6 +88,20 @@ for flags in -lic -ic; do
   fi
 done
 
+echo 'scenario: zsh array options preserve PATH entries with spaces and all command lookups'
+for options in KSH_ARRAYS SH_WORD_SPLIT 'KSH_ARRAYS SH_WORD_SPLIT'; do
+  printf 'setopt %s\n' "$options" > "$home/.zshenv"
+  for flags in -lic -ic -lc; do
+    output="$(start_zsh "$flags" "$report")" || fail "zsh $flags did not start with $options"
+    [[ ! -s "$TEST_ROOT/stderr" ]] || fail "zsh $flags wrote errors with $options"
+    for dir in "$prefix/bin" "$home/.local/bin" "$home/.bun/bin" "$home/.kimi-code/bin" "$toolbox" /usr/bin /bin; do
+      [[ "$(count_in_path "$output" "$dir")" == 1 ]] || fail "zsh $flags lost or split $dir with $options"
+    done
+    grep -Fq "gh=$prefix/bin/gh" <<< "$output" || fail "zsh $flags could not find Homebrew commands with $options"
+  done
+done
+rm "$home/.zshenv"
+
 echo 'scenario: non-interactive login shells run mise shims ahead of Homebrew'
 mkdir -p "$home/.local/share/mise/shims"
 stub "$home/.local/share/mise/shims/node" 'echo node-shim'
