@@ -1481,12 +1481,30 @@ for helper in devsetup-test-helper ./relative-tools/devsetup-test-helper /bin/sh
   printf '#!/usr/bin/env %s\n' "$helper" > "$prefix/bin/pipx"
   run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor rejected a valid env command: $helper"
 done
+echo 'scenario: PATH overrides follow nested scripts but env -P only selects the next utility'
+printf '%s\n' '#!/usr/bin/env devsetup-test-helper' > "$home/relative-tools/devsetup-parent"
+chmod +x "$home/relative-tools/devsetup-parent"
+for helper in 'PATH=relative-tools devsetup-parent' '-P relative-tools devsetup-test-helper' \
+    '-Prelative-tools PATH=relative-tools devsetup-parent' '-S-P/bin sh' '-uPATH sh'; do
+  printf '#!/usr/bin/env %s\n' "$helper" > "$prefix/bin/pipx"
+  run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor rejected a valid search path: $helper"
+done
+for helper in 'PATH=/bin devsetup-test-helper' '-i devsetup-test-helper' '-u PATH devsetup-test-helper' \
+    '-P' '-P /bin devsetup-test-helper' '-P relative-tools PATH=/bin devsetup-parent'; do
+  printf '#!/usr/bin/env %s\n' "$helper" > "$prefix/bin/pipx"
+  expect_broken_pipx
+done
 echo 'scenario: env can skip an unlaunchable interpreter but not an env command that started'
 printf '%s\n' '#!/usr/bin/env devsetup-fallback' > "$prefix/bin/pipx"
 printf '%s\n' '#!/missing-devsetup-interpreter' > "$home/relative-tools/devsetup-fallback"
 printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/devsetup-fallback"
 chmod +x "$home/relative-tools/devsetup-fallback" "$prefix/bin/devsetup-fallback"
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor missed a later executable env candidate'
+mkdir "$home/alternate-tools"
+cp "$prefix/bin/devsetup-fallback" "$home/alternate-tools/"
+printf '%s\n' '#!/usr/bin/env -P relative-tools:alternate-tools devsetup-fallback' > "$prefix/bin/pipx"
+expect_broken_pipx
+printf '%s\n' '#!/usr/bin/env devsetup-fallback' > "$prefix/bin/pipx"
 printf '%s\n' '#!/usr/bin/env missing-devsetup' > "$home/relative-tools/devsetup-fallback"
 expect_broken_pipx
 
