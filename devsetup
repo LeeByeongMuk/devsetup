@@ -1058,7 +1058,7 @@ cmd_doctor() {
       exec >&3 3>&-
       # Check script launchers without starting clients or printing user paths.
       check_interpreter() {
-        local LC_ALL=C IFS= file="$1" seen magic interpreter arg dir candidate
+        local LC_ALL=C IFS= file="$1" seen magic interpreter option arg dir candidate
         local -a checked=() alternatives=()
         # macOS splits a shebang on spaces and tabs, regardless of the shell IFS.
         builtin printf -v IFS " \t"
@@ -1082,12 +1082,23 @@ cmd_doctor() {
           alternatives=()
           checked+=("$file")
           file="$interpreter"
-          # Follow simple env commands, including scripts. Never evaluate options or assignments.
-          if [[ "$file" == /usr/bin/env && -n "$arg" && "$arg" != -* ]]; then
-            # A trailing CR remains part of the last argument even for "env sh -e".
-            [[ "$arg" != *[[:cntrl:]] ]] || return 1
+          # Follow literal env commands without performing shell or env expansion.
+          if [[ "$file" == /usr/bin/env ]]; then
+            # With no utility, env receives the script itself as its command.
+            [[ -n "$arg" && "$arg" != *[[:cntrl:]] ]] || return 1
+            case "$arg" in
+              -S|--) return 1 ;;
+              -S[[:blank:]]*|--[[:blank:]]*)
+                builtin read -r -u 0 option arg <<< "$arg" || return 1
+                [[ -n "$arg" ]] || return 1
+                # A split string can include quotes, escapes or substitutions.
+                if [[ "$option" == -S && "${arg%%[[:blank:]]*}" == *[^[:alnum:]_./@+:-]* ]]; then
+                  continue
+                fi
+                ;;
+            esac
             arg="${arg%%[[:blank:]]*}"
-            [[ "$arg" != *=* ]] || continue
+            [[ "$arg" != -* && "$arg" != *=* ]] || continue
             [[ -x "$file" && "$arg" != *[[:cntrl:]]* ]] || return 1
             if [[ "$arg" == */* ]]; then
               file="$arg"

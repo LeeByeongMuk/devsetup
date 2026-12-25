@@ -125,7 +125,7 @@ devsetup은 `~/.config/git/ignore`와 `~/.config/ghostty/`의 설정과 테마�
 - **`VS Code is missing its code launcher` 오류** — VS Code를 다시 설치한 뒤 `./devsetup packages install apps`를 실행하세요.
 - **기존 도구를 Homebrew 패키지로 바꿀 때** — 기존 도구를 지우고 `./devsetup packages install`을 다시 실행하세요. npm으로 Homebrew의 `bin`에 설치한 EAS CLI는 `npm uninstall -g --prefix "$(brew --prefix)" eas-cli`로 지웁니다.
 - **`doctor`의 `does not find` 오류** — 표시된 셸이 필수 명령을 찾지 못했습니다. `./devsetup packages check`로 설치 여부를 확인하고, 설치되어 있다면 [셸과 설정 경로](#셸과-설정-경로)에서 PATH를 확인하세요.
-- **`doctor`의 `working interpreter` 오류** — 실행 파일의 첫 줄에 적힌 인터프리터와 실행 권한을 확인하세요. `#!/usr/bin/env python3` 같은 단순 명령은 해당 셸의 PATH에서 찾습니다. 실행기가 다시 스크립트를 가리키면 첫 줄을 차례로 읽어 누락된 실행기나 순환 참조를 찾습니다. 줄바꿈이 CRLF라면 명령 끝에 CR이 붙을 수 있으니 첫 줄을 LF로 저장하세요. `env -S`처럼 여러 옵션이 있으면 `env` 자체만 확인합니다.
+- **`doctor`의 `working interpreter` 오류** — 실행 파일의 첫 줄에 적힌 인터프리터와 실행 권한을 확인하세요. `#!/usr/bin/env python3` 같은 단순 명령은 해당 셸의 PATH에서 찾습니다. 실행기가 다시 스크립트를 가리키면 첫 줄을 차례로 읽어 누락된 실행기나 순환 참조를 찾습니다. 줄바꿈이 CRLF라면 명령 끝에 CR이 붙을 수 있으니 첫 줄을 LF로 저장하세요. `env -- sh`와 `env -S sh -e`는 첫 명령인 `sh`까지 확인합니다. `env` 뒤에 명령이 없으면 오류로 표시합니다. 변수 대입, 따옴표나 치환식이 있는 `-S` 명령, 그 밖의 옵션은 해석하지 않고 `env` 자체만 확인합니다.
 - **`doctor`의 JDK 검사 실패** — 홈에서 `mise which java`와 `mise which javac`가 같은 JDK의 `bin`을 가리키는지 확인하세요. [mise JDK 설정](https://mise.jdx.dev/lang/java.html)
 - **앱과 터미널의 버전 불일치** — [셸과 설정 경로](#셸과-설정-경로)에서 실행 경로와 버전을 확인하세요.
 - **홈 파일 적용·복원 중단** — [백업과 복원 안내](../README.md#홈-설정-되돌리기)에서 해당 메시지를 확인하세요.
