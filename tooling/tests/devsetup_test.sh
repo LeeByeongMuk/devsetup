@@ -1046,6 +1046,29 @@ run_home restore "$first copy" > /dev/null
 [[ "$(cat "$home/.zprofile")" == first ]] || fail 'explicit restore could not select a renamed backup'
 mv "$travel_backups/$second/saved.tsv" "$travel_backups/$second/manifest.tsv"
 
+echo 'scenario: a valid manifest cannot hide a missing or mismatched original'
+snapshot="$travel_backups/20260101-010101"
+mkdir -p "$snapshot/files/subdir"
+printf 'file\t0600\tsubdir/original\nlink\t-\tshortcut\ndir\t755\tother\nnew\t-\tadded\n' > "$snapshot/manifest.tsv"
+saved="$snapshot/files/subdir/original"
+for defect in missing-file wrong-mode missing-link changed-type; do
+  case "$defect" in
+    missing-file) ;;
+    wrong-mode) echo original > "$saved"; chmod 644 "$saved" ;;
+    missing-link) chmod 600 "$saved" ;;
+    changed-type) echo replaced > "$snapshot/files/shortcut" ;;
+  esac
+  output="$(run_home backups 2> "$TEST_ROOT/error")"
+  [[ "$output" == "$first"$'\n'"$second" ]] || fail "backups listed a damaged snapshot ($defect)"
+  grep -Fq "Incomplete backup: inspect $snapshot" "$TEST_ROOT/error" || fail "no warning for $defect"
+  if run_home restore > /dev/null 2>&1; then fail "restore ignored $defect"; fi
+  [[ "$(cat "$home/.zprofile")" == first ]] || fail "restore fell back to a different snapshot ($defect)"
+done
+mv "$snapshot/files/shortcut" "$snapshot/replaced"
+ln -s missing-target "$snapshot/files/shortcut"
+run_home backups | grep -Fx '20260101-010101' >/dev/null || fail 'a saved dangling link is a complete original'
+mv "$snapshot" "$TEST_ROOT/checked-snapshot"
+
 echo 'scenario: an editor saves while restore prepares the replacement'
 mkdir "$TEST_ROOT/restore-bin"
 cat > "$TEST_ROOT/restore-bin/cp" <<'STUB'

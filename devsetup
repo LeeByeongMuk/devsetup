@@ -761,6 +761,17 @@ report_interrupted_backups() {
   return "$found"
 }
 
+# Inspect only the snapshot. A moved home entry may block a restore, but
+# does not make its original incomplete. Isolate fail so listing can continue.
+check_backup_contents() (
+  local backup_dir="$1" manifest kind mode path
+  manifest="$(read_manifest "$backup_dir/manifest.tsv")" || return 1
+  [[ -n "$manifest" ]] || return 1
+  while IFS=$'\t' read -r kind mode path; do
+    validate_saved_entry "$kind" "$mode" "$path"
+  done <<< "$manifest"
+)
+
 # Names use local time and an editor can change a manifest's mtime. The
 # home lock serializes backup creation, so prefer the directory birth time.
 completed_backups() (
@@ -770,7 +781,7 @@ completed_backups() (
     name="${dir##*/}"
     [[ "$name" =~ ^[0-9]{8}-[0-9]{6}(-[0-9]{6,})?$ && ( -d "$dir" || -L "$dir" ) ]] || continue
     if [[ -L "$dir" || -L "$dir/files" || ! -d "$dir/files" || -L "$dir/manifest.tsv" ||
-          ! -f "$dir/manifest.tsv" || ! -s "$dir/manifest.tsv" ]] || ! read_manifest "$dir/manifest.tsv" >/dev/null; then
+          ! -f "$dir/manifest.tsv" || ! -s "$dir/manifest.tsv" ]] || ! check_backup_contents "$dir"; then
       echo "Incomplete backup: inspect $dir" >&2
       [[ "${1:-}" != latest ]] || return 1
       continue
@@ -812,22 +823,28 @@ read_manifest() {
   ' < "$1"
 }
 
-validate_restore_entry() {
-  local kind="$1" mode="$2" path="$3" target saved
+validate_saved_entry() {
+  local kind="$1" mode="$2" path="$3" saved
   [[ "/$path/" != *//* && "/$path/" != */../* && "/$path/" != */./* ]] || fail "unsafe path in backup: $path"
+  [[ "$kind" == file || "$kind" == link ]] || return 0
+  check_parents "$backup_dir" "files/$path"
+  saved="$backup_dir/files/$path"
+  if [[ "$kind" == link ]]; then
+    [[ -L "$saved" ]] || fail "missing link in backup: $path"
+  else
+    [[ -f "$saved" && ! -L "$saved" ]] || fail "missing file in backup: $path"
+    [[ "$(stat -f '%Lp' "$saved")" == "$mode" ]] || fail "file mode differs from backup manifest: $path"
+  fi
+}
+
+validate_restore_entry() {
+  local kind="$1" mode="$2" path="$3" target
+  validate_saved_entry "$kind" "$mode" "$path"
   [[ "$kind" != new ]] || return 0
   check_parents "$destination" "$path"
   target="$destination/$path"
   case "$kind" in
     file|link)
-      check_parents "$backup_dir" "files/$path"
-      saved="$backup_dir/files/$path"
-      if [[ "$kind" == link ]]; then
-        [[ -L "$saved" ]] || fail "missing link in backup: $path"
-      else
-        [[ -f "$saved" && ! -L "$saved" ]] || fail "missing file in backup: $path"
-        [[ "$(stat -f '%Lp' "$saved")" == "$mode" ]] || fail "file mode differs from backup manifest: $path"
-      fi
       [[ ! -e "$target" || -L "$target" || -f "$target" ]] || fail "move the directory or special file at $target before restoring"
       ;;
     dir) [[ -d "$target" && ! -L "$target" && "$mode" =~ ^[0-7]{1,4}$ ]] || fail "cannot restore directory mode at $target" ;;
