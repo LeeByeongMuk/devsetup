@@ -6,7 +6,7 @@ Apple Silicon Mac에 개발 도구와 앱을 설치하고, 터미널과 편집�
 
 ## 설치 항목
 
-`./devsetup install`은 아래 항목을 설치한 뒤 `doctor`로 확인합니다. 목록은 왼쪽 파일에서 바꾸세요.
+`./devsetup install`은 아래 항목을 설치한 뒤 `doctor`로 확인합니다. 목록은 왼쪽 파일에서 바꾸세요. Brewfile을 편집할 때는 [패키지와 실행 이름](docs/manual-setup.md#brewfile-수정)을 함께 확인하세요.
 
 | 원본 | 기본 설치 항목 |
 | --- | --- |
@@ -35,7 +35,7 @@ Claude Code는 명령줄 도구로, Docker는 데스크톱 앱으로 설치합�
 
 기존 앱은 `/Applications`, `~/Applications`, Homebrew가 기록한 [사용자 지정 설치 폴더](docs/manual-setup.md#설치-문제-해결)에서 찾습니다. Toolbox로 설치한 WebStorm도 유지합니다. **로그인 정보, 채팅 기록, Chrome 프로필은 옮기지 않습니다.**
 
-Homebrew 밖에서 설치한 명령줄 도구도 그대로 둡니다. devsetup이 직접 실행하는 chezmoi, Git, Git LFS, mise는 항상 Homebrew로 설치합니다.
+아래 위치에서 찾은 명령줄 도구는 유지합니다. 다른 위치의 도구는 Homebrew 버전이 추가로 설치될 수 있습니다. devsetup이 직접 실행하는 chezmoi, Git, Git LFS, mise는 항상 Homebrew로 설치합니다.
 
 - [Bun의 실행 폴더](docs/manual-setup.md#셸과-설정-경로) (기본값 `~/.bun/bin`), `~/.local/bin`, `~/.kimi-code/bin`에 있는 도구 — 터미널에서 설치할 때 Homebrew 패키지도 설치할지 묻습니다. Enter를 누르면 기존 도구만 유지합니다. 질문에 `stays first on PATH`가 있으면 `y`를 입력해도 기존 도구가 먼저 실행됩니다.
 - 다른 방법으로 Homebrew의 `bin`에 넣은 명령 — 예를 들어 Homebrew의 npm으로 전역 설치한 EAS CLI입니다. Homebrew 패키지와 충돌하므로 묻지 않고 유지합니다. [Homebrew 패키지로 바꾸기](docs/manual-setup.md#설치-문제-해결)
@@ -79,11 +79,11 @@ cd devsetup
 
 [devsetup](devsetup)의 `cmd_install()`이 아래 순서로 실행됩니다.
 
-1. Homebrew와 기본 도구를 설치하고, [Git LFS 필터](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-install.adoc)가 없으면 설정합니다. 기존 필터, 저장소 훅과 Git 신원 설정은 유지합니다.
-2. 홈 설정을 적용합니다.
+1. Homebrew와 기본 도구를 설치합니다.
+2. 홈 설정을 적용한 뒤 대상 홈의 로그인 셸에서 전역·시스템 [Git LFS 필터](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-install.adoc)가 없으면 전역 필터를 설정하고 다시 확인합니다. [조건부 설정](docs/manual-setup.md#셸과-설정-경로)에서만 필터를 찾으면 기존 규칙을 보존하고 확인을 요청합니다. 저장소별 필터와 훅, Git 신원 설정은 유지합니다.
 3. [설치 스크립트](tooling/scripts/install-runtimes.zsh)가 `mise install`로 [기본 버전](home/dot_config/mise/config.toml)의 Node.js, pnpm, JDK를 설치합니다.
 4. 필수 앱, 글꼴, 확장을 설치합니다.
-5. `doctor`가 각 셸에서 필수 명령과 `node`, `pnpm`, `java`, `javac`의 경로와 실행 여부를 확인합니다.
+5. `doctor`가 각 셸에서 필수 명령의 경로와 실행 권한, 스크립트의 인터프리터를 확인합니다. 계정 클라이언트는 실행하지 않습니다. `node`, `pnpm`, `java`, `javac`는 버전 명령까지 실행합니다.
 
 기본 도구 설치에 실패하거나 홈 설정 적용을 멈추면 설치를 바로 끝냅니다. Git LFS, 런타임, 앱 설치는 실패해도 나머지 단계를 계속하고 마지막에 종료 코드 1을 반환합니다. `error`로 표시된 원인을 해결한 뒤 다시 실행하세요.
 
@@ -151,7 +151,7 @@ chezmoi는 [home/](home/) 아래의 파일을 사용자 홈(`~`)에 적용합니
 <details>
 <summary>백업이 보이지 않거나 작업이 중단된 경우</summary>
 
-기본 위치는 `~/.local/state/devsetup/` 아래입니다. `XDG_STATE_HOME`을 지정했다면 당시 경로의 `devsetup/` 아래를 확인하세요. 자동 선택에는 날짜와 시각으로 이름을 붙인 백업만 사용합니다. 복사나 이동으로 생성 시각이 바뀌었다면 백업 이름을 직접 지정하세요.
+기본 위치는 `~/.local/state/devsetup/` 아래입니다. `XDG_STATE_HOME`을 지정했다면 당시 경로의 `devsetup/` 아래를 확인하세요. 목록에는 날짜와 시각으로 이름을 붙이고 원본 파일과 링크가 기록대로 남은 백업이 표시됩니다. 파일 권한도 기록과 비교합니다. 링크가 가리키는 대상은 없어도 됩니다. 복사나 이동으로 생성 시각이 바뀌었다면 백업 이름을 직접 지정하세요.
 
 - **적용 또는 복원 중 파일이 변경됨** — 앞서 처리한 파일은 그대로 남습니다. `./devsetup diff`로 확인한 뒤 다시 적용하거나 같은 백업으로 복원하세요.
 - **`Incomplete backup` 또는 `.pending.*`** — 자동 복원을 중단합니다. `backups`가 안내한 경로의 `files/`에서 원본을 확인하고 정상 백업 이름을 직접 지정하세요.

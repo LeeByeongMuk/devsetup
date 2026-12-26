@@ -48,9 +48,9 @@ Checks
 
 GROUP is base (Brewfile, default), apps (Brewfile.apps) or optional (Brewfile.optional).
 --cli-only skips Brewfile.apps. Home files and runtimes are still managed.
-Existing apps stay in place. For a tool found outside Homebrew, install asks on
-a terminal before adding the Homebrew package and otherwise keeps it. A command
-that already occupies Homebrew's bin directory is always kept.
+Existing apps stay in place. For tools found in Bun's bin, ~/.local/bin or
+~/.kimi-code/bin, install asks on a terminal before adding the Homebrew package
+and otherwise keeps the tool. Commands occupying Homebrew's bin are always kept.
 
 Environment
   DEVSETUP_HOME      Home directory to manage (default: $HOME)
@@ -162,7 +162,8 @@ check_bundle_env() {
 # packages absent from this one group. brew.env is loaded after our exports.
 guard_bundle_env() {
   local prefix="$1" config="${HOMEBREW_XDG_CONFIG_HOME:-}"
-  local skip_brew="$kept_brew" skip_cask="$kept_cask" skip_mas=''
+  local skip_brew="$kept_brew" skip_cask="${HOMEBREW_BUNDLE_CASK_SKIP:-}" skip_mas=''
+  [[ -z "$kept_cask" ]] || skip_cask+=" $kept_cask"
   unset HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP HOMEBREW_BUNDLE_INSTALL_CLEANUP
   # The first two files can redirect the user file unless XDG_CONFIG_HOME wins.
   check_bundle_env /etc/homebrew/brew.env
@@ -170,6 +171,9 @@ guard_bundle_env() {
   config="${XDG_CONFIG_HOME:-$config}"
   if [[ -n "$config" ]]; then config="$config/homebrew"; else config="$HOME/.homebrew"; fi
   check_bundle_env "$config/brew.env"
+  if [[ "$group" == optional && "$action" == install ]]; then
+    optional_skip=" ${skip_cask//[[:space:]]/ } "
+  fi
 }
 
 # Homebrew stores a per-cask --appdir, including values from its environment.
@@ -205,11 +209,13 @@ keep_app() {
 }
 
 scan_apps() {
-  local kind token _ editor=0
+  local kind token _ editor=0 kept_before="$kept_cask"
   kept_cask='' missing_apps='' code=''
   while IFS='"' read -r kind token _ || [[ -n "$kind" ]]; do
     if [[ "$kind" == 'vscode ' ]]; then editor=1; continue; fi
     [[ "$kind" == 'cask ' ]] || continue
+    # Recheck apps we kept even though Bundle also skipped them.
+    if [[ "$optional_skip" == *" $token "* && " $kept_before" != *" $token "* ]]; then continue; fi
     case "$token" in
       slack) keep_app "$token" Slack ;;
       google-chrome) keep_app "$token" "Google Chrome" ;;
@@ -220,6 +226,11 @@ scan_apps() {
       jetbrains-toolbox) keep_app "$token" "JetBrains Toolbox" ;;
       webstorm) keep_app "$token" WebStorm ;;
       visual-studio-code) editor=1 ;;
+      ghostty) keep_app "$token" Ghostty ;;
+      github) keep_app "$token" "GitHub Desktop" ;;
+      rectangle) keep_app "$token" Rectangle ;;
+      font-*) ;;  # Fonts have no app bundle.
+      *) fail "unknown app cask: $token; map its bundle name in scan_apps" ;;
     esac
   done < "$brewfile"
   if [[ "$editor" == 1 ]]; then keep_app visual-studio-code "Visual Studio Code"; fi
@@ -257,11 +268,14 @@ manage_extensions() {
 # Bundle can query another editor before installing the VS Code cask. Give it
 # only the packages, then use the verified launcher even on a first install.
 manage_apps() (
-  local scratch result=0
-  scratch="$(mktemp -d "${TMPDIR:-/tmp}/devsetup-apps.XXXXXX")" || exit 1
-  trap 'rm -f "$scratch/Brewfile.apps"; rmdir "$scratch"' EXIT
-  sed '/^[[:space:]]*vscode[[:space:]]/d' "$brewfile" > "$scratch/Brewfile.apps" || exit 1
-  "$brew" "${bundle[@]}" --file="$scratch/Brewfile.apps" || result=$?
+  local scratch packages="$brewfile" result=0
+  if grep -q '^[[:space:]]*vscode[[:space:]]' "$brewfile"; then
+    scratch="$(mktemp -d "${TMPDIR:-/tmp}/devsetup-apps.XXXXXX")" || exit 1
+    trap 'rm -f "$scratch/Brewfile.apps"; rmdir "$scratch"' EXIT
+    packages="$scratch/Brewfile.apps"
+    sed '/^[[:space:]]*vscode[[:space:]]/d' "$brewfile" > "$packages" || exit 1
+  fi
+  "$brew" "${bundle[@]}" --file="$packages" || result=$?
   if [[ "$result" -ge 128 ]]; then exit "$result"; fi
   if [[ "$action" == install ]]; then scan_apps; fi
   if [[ -n "$missing_apps" ]]; then
@@ -286,6 +300,7 @@ cli_tools() {
     esac
     case "$name" in
       ripgrep) tool=rg ;;
+      neovim) tool=nvim ;;
       eas-cli) tool=eas ;;
       kimi-code) tool=kimi ;;
       claude-code) tool=claude ;;
@@ -305,8 +320,8 @@ keep_tools() {
     bun="$home/.bun"
     if [[ "$home" -ef "$HOME" ]]; then bun="${BUN_INSTALL:-$bun}"; fi
   else
-    bun="$(run_in_target_home -i PATH="$CLEAN_PATH" /bin/zsh -c \
-      'builtin print -r -- "${BUN_INSTALL:-$HOME/.bun}" >&3' 3>&1 >/dev/null </dev/null)" || fail 'could not resolve BUN_INSTALL'
+    bun="$(capture_target_output --fd3 -i PATH="$CLEAN_PATH" /bin/zsh -c \
+      'builtin print -r -- "${BUN_INSTALL:-$HOME/.bun}" >&3' </dev/null)" || fail 'could not resolve BUN_INSTALL'
     [[ -n "$bun" ]] || fail 'could not resolve BUN_INSTALL; check .zshenv'
   fi
   while read -r kind name tool <&3; do
@@ -345,7 +360,7 @@ keep_tools() {
 
 cmd_packages() {
   local action="${1:-}" group="${2:-base}" brewfile brew prefix kept_brew='' kept_cask=''
-  local apps_dir="${DEVSETUP_APPS_DIR:-/Applications}" code='' missing_apps=''
+  local apps_dir="${DEVSETUP_APPS_DIR:-/Applications}" code='' missing_apps='' optional_skip=''
   local -a bundle=(bundle "$action" --no-upgrade)
   case "$action" in
     check|install) ;;
@@ -364,13 +379,7 @@ cmd_packages() {
   export PATH="$prefix/bin:$PATH"
   if [[ "$group" != base && "$apps_dir" != /* ]]; then fail 'DEVSETUP_APPS_DIR must be absolute'; fi
   if [[ "$group" != apps ]]; then keep_tools; fi
-  if [[ "$group" == apps ]]; then
-    scan_apps
-  elif [[ "$group" == optional ]]; then
-    keep_app ghostty Ghostty
-    keep_app github "GitHub Desktop"
-    keep_app rectangle Rectangle
-  fi
+  if [[ "$group" != base ]]; then scan_apps; fi
   if [[ "$group" == optional && ! -d "$apps_dir/egasu.app" && ! -d "$HOME/Applications/egasu.app" ]]; then
     echo "Manual install: egasu (DMG) — https://github.com/kimchanhyung98/egasu/releases/latest" >&2
   fi
@@ -381,7 +390,7 @@ cmd_packages() {
   if [[ -n "$kept_cask" ]]; then
     export HOMEBREW_BUNDLE_CASK_SKIP="${HOMEBREW_BUNDLE_CASK_SKIP:-} $kept_cask"
   fi
-  if [[ "$group" == apps ]]; then
+  if [[ "$group" != base ]]; then
     manage_apps
   else
     exec "$brew" "${bundle[@]}" --file="$brewfile"
@@ -413,7 +422,7 @@ setup_chezmoi() {
   # A read in .zshenv must not consume answers meant for apply.
   # A startup file that ends the shell must not end this command silently.
   mise_bin="$(find_tool mise || true)"
-  mise_layout="$(run_in_target_home /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout "$mise_bin" </dev/null)" || mise_layout=''
+  mise_layout="$(capture_target_output /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout "$mise_bin" </dev/null)" || mise_layout=''
   mise_layout="${mise_layout##*$'\n'}"
   [[ "$mise_layout" == default || "$mise_layout" == custom ]] ||
     fail 'could not resolve the mise configuration for the target home; check its .zshenv'
@@ -752,6 +761,17 @@ report_interrupted_backups() {
   return "$found"
 }
 
+# Inspect only the snapshot. A moved home entry may block a restore, but
+# does not make its original incomplete. Isolate fail so listing can continue.
+check_backup_contents() (
+  local backup_dir="$1" manifest kind mode path
+  manifest="$(read_manifest "$backup_dir/manifest.tsv")" || return 1
+  [[ -n "$manifest" ]] || return 1
+  while IFS=$'\t' read -r kind mode path; do
+    validate_saved_entry "$kind" "$mode" "$path"
+  done <<< "$manifest"
+)
+
 # Names use local time and an editor can change a manifest's mtime. The
 # home lock serializes backup creation, so prefer the directory birth time.
 completed_backups() (
@@ -761,7 +781,7 @@ completed_backups() (
     name="${dir##*/}"
     [[ "$name" =~ ^[0-9]{8}-[0-9]{6}(-[0-9]{6,})?$ && ( -d "$dir" || -L "$dir" ) ]] || continue
     if [[ -L "$dir" || -L "$dir/files" || ! -d "$dir/files" || -L "$dir/manifest.tsv" ||
-          ! -f "$dir/manifest.tsv" || ! -s "$dir/manifest.tsv" ]] || ! read_manifest "$dir/manifest.tsv" >/dev/null; then
+          ! -f "$dir/manifest.tsv" || ! -s "$dir/manifest.tsv" ]] || ! check_backup_contents "$dir"; then
       echo "Incomplete backup: inspect $dir" >&2
       [[ "${1:-}" != latest ]] || return 1
       continue
@@ -803,22 +823,28 @@ read_manifest() {
   ' < "$1"
 }
 
-validate_restore_entry() {
-  local kind="$1" mode="$2" path="$3" target saved
+validate_saved_entry() {
+  local kind="$1" mode="$2" path="$3" saved
   [[ "/$path/" != *//* && "/$path/" != */../* && "/$path/" != */./* ]] || fail "unsafe path in backup: $path"
+  [[ "$kind" == file || "$kind" == link ]] || return 0
+  check_parents "$backup_dir" "files/$path"
+  saved="$backup_dir/files/$path"
+  if [[ "$kind" == link ]]; then
+    [[ -L "$saved" ]] || fail "missing link in backup: $path"
+  else
+    [[ -f "$saved" && ! -L "$saved" ]] || fail "missing file in backup: $path"
+    [[ "$(stat -f '%Lp' "$saved")" == "$mode" ]] || fail "file mode differs from backup manifest: $path"
+  fi
+}
+
+validate_restore_entry() {
+  local kind="$1" mode="$2" path="$3" target
+  validate_saved_entry "$kind" "$mode" "$path"
   [[ "$kind" != new ]] || return 0
   check_parents "$destination" "$path"
   target="$destination/$path"
   case "$kind" in
     file|link)
-      check_parents "$backup_dir" "files/$path"
-      saved="$backup_dir/files/$path"
-      if [[ "$kind" == link ]]; then
-        [[ -L "$saved" ]] || fail "missing link in backup: $path"
-      else
-        [[ -f "$saved" && ! -L "$saved" ]] || fail "missing file in backup: $path"
-        [[ "$(stat -f '%Lp' "$saved")" == "$mode" ]] || fail "file mode differs from backup manifest: $path"
-      fi
       [[ ! -e "$target" || -L "$target" || -f "$target" ]] || fail "move the directory or special file at $target before restoring"
       ;;
     dir) [[ -d "$target" && ! -L "$target" && "$mode" =~ ^[0-7]{1,4}$ ]] || fail "cannot restore directory mode at $target" ;;
@@ -980,12 +1006,28 @@ run_in_target_home() (
   env "${environment[@]}" "$@"
 )
 
+# A startup file can leave a background job holding a command substitution
+# pipe open. Read the result once the shell exits, without waiting for EOF
+# from its descendants. Probes using fd 3 discard unrelated startup output.
+capture_target_output() (
+  local result
+  result="$(mktemp "${TMPDIR:-/tmp}/devsetup-probe.XXXXXX")" || return 1
+  trap 'rm -f -- "$result"' EXIT
+  if [[ "$1" == --fd3 ]]; then
+    shift
+    run_in_target_home "$@" 3>"$result" >/dev/null || return $?
+  else
+    run_in_target_home "$@" >"$result" || return $?
+  fi
+  cat -- "$result"
+)
+
 mise_paths_differ() {
   local plain login
   local -a probe=(-i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 /bin/zsh)
   local -a script=("$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --config-path "$(find_tool mise || true)")
-  plain="$(run_in_target_home "${probe[@]}" "${script[@]}" </dev/null)" || return 1
-  login="$(run_in_target_home "${probe[@]}" -l "${script[@]}" </dev/null)" || return 1
+  plain="$(capture_target_output "${probe[@]}" "${script[@]}" </dev/null)" || return 1
+  login="$(capture_target_output "${probe[@]}" -l "${script[@]}" </dev/null)" || return 1
   plain="${plain##*$'\n'}"
   login="${login##*$'\n'}"
   [[ "$plain" == config=* && "$login" == config=* && "$plain" != "$login" ]]
@@ -1042,26 +1084,131 @@ cmd_doctor() {
       -lc) label="non-interactive login shell" ;;
     esac
     # Keep startup output out of the report, even if it ends mid-line.
-    # Only connect stdout to the capture pipe after startup has finished.
-    if ! output="$(run_in_target_home -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 \
+    if ! output="$(capture_target_output --fd3 -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 \
         DEVSETUP_TOOLS="${cli[*]}" zsh "$mode" '
       builtin cd -q -- "$HOME" || exit 1
       exec >&3 3>&-
-      # Resolve commands without starting clients or printing user paths.
+      # Check script launchers without starting clients or printing user paths.
+      check_interpreter() {
+        # Use one-based indices even if the target shell enabled KSH_ARRAYS.
+        builtin emulate -L zsh
+        local LC_ALL=C IFS= file="$1" seen magic interpreter arg dir candidate literal
+        local -a checked=() alternatives=() fields=()
+        local -a env_path=("${path[@]}") utility_path=() dirs=()
+        # macOS splits a shebang on spaces and tabs, regardless of the shell IFS.
+        builtin printf -v IFS " \t"
+        while [[ -f "$file" && -x "$file" ]]; do
+          [[ -r "$file" ]] || return 0
+          for seen in "${checked[@]}"; do
+            [[ ! "$file" -ef "$seen" ]] || return 1
+          done
+          {
+            builtin read -r -k 2 -u 0 magic || return 1
+            [[ "$magic" == "#!" ]] || return 0
+            builtin read -r -u 0 interpreter arg || [[ -n "$interpreter" ]] || return 1
+          } < "$file"
+          # env keeps searching PATH when the kernel cannot open the interpreter.
+          # Once an interpreter starts, its own failure cannot select a later file.
+          if (( $#alternatives )) && [[ ! -f "$interpreter" || ! -x "$interpreter" ]]; then
+            file="$alternatives[1]"
+            builtin shift alternatives
+            continue
+          fi
+          alternatives=()
+          checked+=("$file")
+          file="$interpreter"
+          # Follow literal env commands without performing shell or env expansion.
+          if [[ "$file" == /usr/bin/env ]]; then
+            # With no utility, env receives the script itself as its command.
+            [[ -n "$arg" && "$arg" != *[[:cntrl:]] ]] || return 1
+            builtin read -r -u 0 -A fields <<< "$arg" || return 1
+            # PATH assignments are inherited by scripts. An env -P search is not.
+            utility_path=()
+            while (( $#fields )); do
+              case "$fields[1]" in
+                --) builtin shift fields; break ;;
+                -[PSu]?*)
+                  literal="$fields[1]"
+                  fields=("$literal[1,2]" "$literal[3,-1]" "${(@)fields[2,-1]}")
+                  ;;
+                -S)
+                  builtin shift fields
+                  (( $#fields )) || return 1
+                  # Do not expand a quoted, escaped or computed split string.
+                  [[ "$fields[1]" != *[^[:alnum:]_./@+:=-]* ]] || continue 2
+                  ;;
+                -P)
+                  (( $#fields > 1 )) || return 1
+                  literal="$fields[2]"
+                  utility_path=("${(@s.:.)literal}")
+                  builtin shift 2 fields
+                  ;;
+                -u)
+                  (( $#fields > 1 )) || return 1
+                  # macOS execvp defaults to /usr/bin:/bin when PATH is unset.
+                  [[ "$fields[2]" != PATH ]] || env_path=(/usr/bin /bin)
+                  builtin shift 2 fields
+                  ;;
+                -i|-) env_path=(/usr/bin /bin); builtin shift fields ;;
+                -v) builtin shift fields ;;
+                -*) continue 2 ;;
+                *) break ;;
+              esac
+            done
+            # env consumes name=value arguments before looking up the utility.
+            while (( $#fields )) && [[ "$fields[1]" == *=* ]]; do
+              if [[ "$fields[1]" == PATH=* ]]; then
+                literal="${fields[1]#PATH=}"
+                env_path=("${(@s.:.)literal}")
+              fi
+              builtin shift fields
+            done
+            (( $#fields )) || return 1
+            arg="$fields[1]"
+            [[ -x "$file" && "$arg" != *[[:cntrl:]]* ]] || return 1
+            if [[ "$arg" == */* ]]; then
+              file="$arg"
+            else
+              dirs=("${env_path[@]}")
+              (( ! $#utility_path )) || dirs=("${utility_path[@]}")
+              for dir in "${dirs[@]}"; do
+                candidate="${dir:-.}/$arg"
+                [[ -f "$candidate" && -x "$candidate" ]] || continue
+                alternatives+=("$candidate")
+                # -P resolves a filename before execvp, so it cannot retry.
+                (( ! $#utility_path )) || break
+              done
+              (( $#alternatives )) || return 1
+              file="$alternatives[1]"
+              builtin shift alternatives
+            fi
+          fi
+        done
+        return 1
+      }
       typeset -a found=()
+      mise_bin=
       for tool in ${(s: :)DEVSETUP_TOOLS}; do
-        if [[ "${commands[$tool]-}" == /* && -x "${commands[$tool]}" ]]; then found+=("$tool"); fi
+        # The commands hash omits relative PATH entries. Search from the target home.
+        bin="$(builtin whence -p -- "$tool")" || continue
+        [[ -f "$bin" && -x "$bin" ]] || continue
+        if ! check_interpreter "$bin"; then
+          print -r -- "broken=$tool"
+        else
+          found+=("$tool")
+          if [[ "$tool" == mise ]]; then mise_bin="$bin"; fi
+        fi
       done
-      print -r -- "tools=${(j: :)found}"
+      print -r -- "tools=${(j: :)found[@]}"
       local_bin=0
       for dir in "${path[@]}"; do
         [[ "$dir" != "$HOME/.local/bin" ]] || (( ++local_bin ))
       done
       print -r -- "local_bin=$local_bin"
-      if (( $+commands[mise] )); then
+      if [[ -n "$mise_bin" ]]; then
         java_dir=
         for tool in node pnpm java javac; do
-          bin="$(command mise which "$tool" 2>/dev/null)" || continue
+          bin="$("$mise_bin" which "$tool" 2>/dev/null)" || continue
           [[ -x "$bin" ]] || continue
           flag=--version
           if [[ "$tool" == java || "$tool" == javac ]]; then
@@ -1076,13 +1223,26 @@ cmd_doctor() {
           fi
           # Unix mise shims point at mise itself. Compare inodes to allow
           # version aliases and shims while rejecting unrelated PATH entries.
-          if resolved="$(whence "$tool")" && [[ "$resolved" == /* ]] &&
-            [[ "$resolved" -ef "$bin" || "$resolved" -ef "${commands[mise]}" ]] &&
-            "$resolved" "$flag" >/dev/null 2>&1; then
+          case "$(builtin whence -w -- "$tool")" in
+            "$tool: command"|"$tool: hashed")
+              # whence -p can fall back to PATH when an explicit hash is broken.
+              resolved="$(builtin whence -- "$tool")" || continue
+              [[ "$resolved" == */* ]] || resolved="./$resolved"
+              ;;
+            "$tool: alias")
+              # Inspect a literal absolute path only. Never expand or run alias source.
+              resolved="${aliases[$tool]-}"
+              [[ "$resolved" == /* && "$resolved" != *[^[:alnum:]_./@+:-]* ]] || continue
+              ;;
+            *) continue ;;
+          esac
+          if [[ -f "$resolved" && -x "$resolved" ]] &&
+            [[ "$resolved" -ef "$bin" || ( "${resolved:t}" == "$tool" && "$resolved" -ef "$mise_bin" ) ]] &&
+            command "$resolved" "$flag" >/dev/null 2>&1; then
             print -r -- "runnable=$tool=$bin"
           fi
         done
-      fi' 3>&1 >/dev/null 2>"$errors")"; then
+      fi' 2>"$errors")"; then
       bad "$label did not start"
       continue
     fi
@@ -1090,7 +1250,11 @@ cmd_doctor() {
     missing=0
     for tool in "${cli[@]}"; do
       if [[ " $found " != *" $tool "* ]]; then
-        bad "$label does not find $tool"
+        if grep -Fxq "broken=$tool" <<< "$output"; then
+          bad "$label cannot find a working interpreter for $tool"
+        else
+          bad "$label does not find $tool"
+        fi
         missing=1
       fi
     done
@@ -1151,24 +1315,205 @@ cmd_doctor() {
   echo "All doctor checks passed."
 }
 
+# Keep terminal identity for the current login, without passing session IDs or
+# unrelated caller variables to the profile probe or the Git configuration step.
+run_git_login() {
+  local name
+  local -a settings=(-i)
+  if [[ "$destination" -ef "$HOME" ]]; then
+    for name in TERM_PROGRAM TERM_PROGRAM_VERSION COLORTERM; do
+      if [[ -n "${!name+x}" ]]; then settings+=("$name=${!name}"); fi
+    done
+  fi
+  capture_target_output --fd3 "${settings[@]}" "$@" </dev/null
+}
+
+# After the terminal descriptors, an optional path restricts matches to the inherited setting.
+# Return 1 only for a verified mismatch, 3 for an incomplete probe and 124 for a timeout.
+git_config_from_login() (
+  local exported mode
+  # Match terminal descriptors without connecting the probe to the caller.
+  # Keep the profile in its own process group so a timeout can stop it.
+  local -a login=(/usr/bin/perl -MPOSIX -e '
+    my $tty = shift;
+    my $pid = fork // die $!;
+    if (!$pid) {
+      if (length $tty) {
+        setpgrp or die $!;
+        local $SIG{TTOU} = "IGNORE";
+        POSIX::tcsetpgrp(0, $$) or die $!;
+      } else {
+        POSIX::setsid() == $$ or die $!;
+      }
+      if ($tty !~ /0/) { open STDIN, "<", "/dev/null" or die $!; }
+      if ($tty !~ /1/) { open STDOUT, ">", "/dev/null" or die $!; }
+      if ($tty !~ /2/) { open STDERR, ">", "/dev/null" or die $!; }
+      exec @ARGV or die $!;
+    }
+    $SIG{ALRM} = $SIG{HUP} = $SIG{TERM} = $SIG{INT} = sub {
+      kill "KILL", -$pid or kill "KILL", $pid;
+      waitpid $pid, 0;
+      exit($_[0] eq "ALRM" ? 124 : 130);
+    };
+    alarm 5;
+    waitpid $pid, 0;
+    exit($? & 127 ? 1 : $? >> 8);
+  ' "$1" /bin/zsh +m)
+  if [[ -n "$1" ]]; then login=(/usr/bin/script -q /dev/null "${login[@]}"); fi
+  shift
+  unset GIT_CONFIG_GLOBAL
+  # Replay the original HOME spelling (including symlinks) for the comparison.
+  # A terminal may export a different path from a non-interactive login.
+  for mode in -lc -lic; do
+    exported="$(run_git_login HOME="$HOME" PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" \
+        MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 "${login[@]}" "$mode" '
+      if [[ -n "${GIT_CONFIG_GLOBAL+x}" && "${(t)GIT_CONFIG_GLOBAL}" == *-export* ]]; then
+        builtin print -rn -- "$GIT_CONFIG_GLOBAL/" >&3
+      else
+        builtin print -rn -- unset >&3
+      fi
+    ' 2>/dev/null)" || {
+      [[ $? != 124 ]] || return 124
+      return 3
+    }
+    # Even a successful startup can exit before printing a result.
+    [[ "$exported" == */ || "$exported" == unset ]] || return 3
+    [[ "$exported" != unset || "$mode" == -lic ]] || continue
+    [[ $# == 0 || "$exported" == "$1/" ]] || continue
+    printf '%s' "$exported"
+    return 0
+  done
+  return 1
+)
+
+# Read the target login settings, including an exported GIT_CONFIG_GLOBAL.
+# A filter scoped to the home checkout will not apply to other repositories.
+setup_git_lfs() (
+  local selected="$1"
+  # A new .zshrc.local may select a file even when the caller had no setting.
+  if [[ "$destination" -ef "$HOME" && -z "$selected" ]]; then
+    unset GIT_CONFIG_GLOBAL
+    selected="$(git_config_from_login "$2")" || return $?
+  fi
+  local ready git_path="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH"
+  ready="$(run_git_login PATH="$git_path" /bin/zsh -lc '
+    builtin cd -q -- "$HOME" || exit 1
+    export PATH="$1"
+    # Pass the chosen path to Git without assigning to a read-only shell variable.
+    typeset -a git_cmd=(git)
+    # This shell has redirected output and may select a batch-only path.
+    case "$2" in
+      unset) git_cmd=(/usr/bin/env -u GIT_CONFIG_GLOBAL git) ;;
+      */) git_cmd=(/usr/bin/env "GIT_CONFIG_GLOBAL=${2%/}" git) ;;
+    esac
+    filter_keys="^filter[.]lfs[.](clean|smudge|process)$"
+    has_shared_filter() {
+      local filters result=0
+      filters="$(command "${git_cmd[@]}" config --show-scope --name-only --get-regexp "$filter_keys")" || result=$?
+      (( result <= 1 )) || exit "$result"
+      /usr/bin/grep -Eq "^(global|system)[[:space:]]" <<< "$filters"
+    }
+    # A rule for another checkout is inactive here. Inspect only the files
+    # named by includeIf, without printing paths or reading filter values.
+    has_conditional_filter() {
+      local IFS= entries origin entry file seen newline result=0
+      local -a scope=()
+      if (( $# )); then
+        scope=(--file "$1")
+        command "${git_cmd[@]}" config "${scope[@]}" --includes --name-only --get-regexp "$filter_keys" >/dev/null && return 0
+        (( $? == 1 )) || exit 1
+      fi
+      entries="$(command "${git_cmd[@]}" config "${scope[@]}" --includes --show-origin --null --type=path \
+        --get-regexp "^includeif[.].*[.]path$")" || result=$?
+      (( result <= 1 )) || exit "$result"
+      # Git separates the origin and each key/value pair with NULs, even
+      # for paths containing whitespace. Relative paths belong to the origin.
+      builtin printf -v newline "\n"
+      while builtin read -r -d "" origin && builtin read -r -d "" entry; do
+        [[ "$origin" == file:* ]] || continue
+        origin="${origin#file:}"
+        file="${entry#*$newline}"
+        [[ "$file" == /* ]] || file="${origin:h}/$file"
+        [[ -f "$file" ]] || continue
+        for seen in "$@"; do
+          [[ ! "$file" -ef "$seen" ]] || continue 2
+        done
+        has_conditional_filter "$file" "$@" && return 0
+      done <<< "$entries"
+      return 1
+    }
+    # A gitdir or onbranch includeIf can appear global only in the home
+    # checkout. Probe without repository discovery, keeping the login paths.
+    if ! GIT_DIR=/dev/null has_shared_filter; then
+      if has_shared_filter || GIT_DIR=/dev/null has_conditional_filter; then
+        # Installing global defaults could override that conditional choice.
+        builtin print -r -- conditional >&3
+        exit 0
+      fi
+      command "${git_cmd[@]}" lfs install --skip-repo || exit 1
+      GIT_DIR=/dev/null has_shared_filter || exit 1
+    fi
+    builtin print -r -- ready >&3
+  ' devsetup "$git_path" "$selected")" || return 1
+  [[ "$ready" != conditional ]] || return 2
+  [[ "$ready" == ready ]]
+)
+
 cmd_install() {
-  local mise kept_paths='' failed=0
+  local mise kept_paths='' failed=0 git_config_override='' git_status=0 terminal='' fd
+  local profile_timeout='login profile timed out while checking GIT_CONFIG_GLOBAL; disable blocking startup commands and retry'
   step_failed() { echo "error: $*" >&2; failed=1; }
   setup_paths
   cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
   ( cmd_packages install )
+  # Stop the installation on Ctrl-C, including during the login probes.
+  trap 'exit 130' INT
+  for fd in 0 1 2; do
+    if [[ -t "$fd" ]]; then terminal+="$fd"; fi
+  done
+  if [[ "$destination" -ef "$HOME" && -n "${GIT_CONFIG_GLOBAL+x}" ]]; then
+    # The caller may have redirected streams after logging in at a terminal.
+    local probe
+    local -a probes=("$terminal")
+    if [[ "$terminal" != 012 ]]; then probes+=(012); fi
+    git_config_override="$GIT_CONFIG_GLOBAL/"
+    for probe in "${probes[@]}"; do
+      git_config_from_login "$probe" "$GIT_CONFIG_GLOBAL" >/dev/null || {
+        case $? in
+          124) fail "$profile_timeout" ;;
+          1) ;;  # Only a confirmed mismatch can justify a direct override.
+          *) git_status=3 ;;
+        esac
+        continue
+      }
+      git_status=0
+      terminal="$probe"
+      git_config_override=''
+      break
+    done
+    if [[ "$git_status" == 0 && -n "$git_config_override" ]]; then
+      # This may be an explicit override or a value from an earlier apply.
+      echo 'Note: Passing through GIT_CONFIG_GLOBAL from this shell. If you already ran apply, rerun install from a fresh terminal to check Git LFS with the new profile.' >&2
+    fi
+  fi
+  cmd_apply kept_paths
+  trap 'exit 130' INT  # apply resets its interrupt handler after writing.
+  release_home_lock
   # Configure LFS filters without touching this checkout's hooks or Git identity.
   # Existing filters are the user's choice, for example with --skip-smudge.
-  run_in_target_home -i PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" /bin/sh -c '
-    git config --get-regexp "^filter[.]lfs[.](clean|smudge|process)$" >/dev/null || exec git lfs install --skip-repo
-  ' || step_failed "Git LFS was not set up; run git lfs install --skip-repo"
-  cmd_apply kept_paths
-  release_home_lock
+  if [[ "$git_status" == 0 ]]; then
+    setup_git_lfs "$git_config_override" "$terminal" || git_status=$?
+  fi
+  case "$git_status" in
+    0) ;;
+    124) fail "$profile_timeout" ;;
+    3) step_failed "could not verify GIT_CONFIG_GLOBAL. Skipped Git LFS setup. Check login startup files and retry." ;;
+    2) step_failed "Git LFS filters depend on Git includeIf; review the rule before setting shared filters" ;;
+    *) step_failed "Git LFS was not set up; run git lfs install --skip-repo" ;;
+  esac
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
   note_login_mise_path
   # The steps below do not need each other, and doctor names what is missing.
-  # A tool can report Ctrl-C as an ordinary failure, so stop for it here.
-  trap 'exit 130' INT
   # Read the target's login settings and select its home config even when a
   # startup file changes directory. Leave network/proxy settings available.
   # Stay non-interactive: ~/.zshrc may hand a terminal to another program.

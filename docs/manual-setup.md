@@ -21,7 +21,7 @@
 
 ```sh
 awk -F'"' '/^vscode / {print $2}' Brewfile.apps | sort
-"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --list-extensions | sort
+env -u VSCODE_IPC_HOOK_CLI "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --list-extensions | sort
 ```
 
 ## Ghostty
@@ -77,6 +77,11 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 - **egasu** — [정식 릴리스](https://github.com/kimchanhyung98/egasu/releases/latest)에서 DMG를 열고 egasu를 응용 프로그램 폴더로 옮기세요.
 - **에이전트** — 설정과 훅이 필요하면 [dotagents의 managed 설치](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/install.md#managed-설치)로 연결합니다. [기존 설치에서 전환](https://github.com/LeeByeongMuk/dotagents/blob/main/docs/designs/install-layouts.md#이행과-제거)할 때는 Claude 설정과 Codex 훅을 먼저 백업하세요. 설치 후 dotagents에서 `make doctor`, Codex에서 `/hooks`로 확인하세요.
 
+## Brewfile 수정
+
+- **명령줄 도구** · 기본 목록의 패키지마다 `doctor`가 같은 이름의 명령을 찾습니다. 패키지명이 `neovim`이고 명령이 `nvim`인 경우처럼 이름이 다르면 [devsetup](../devsetup)의 `cli_tools`에 대응을 추가하세요. 실행 명령이 없는 라이브러리는 기본 목록에 넣으면 진단에 실패합니다.
+- **앱** · `Brewfile.apps`와 `Brewfile.optional`에 앱 cask를 추가할 때는 `scan_apps`에 실제 `.app` 이름도 등록하세요. 두 그룹 모두 검사 시점과 설치 직후에 앱 번들을 확인합니다. `font-*` 글꼴과 App Store 앱은 Bundle에서 확인합니다.
+
 ## 셸과 설정 경로
 
 [로그인 셸](../home/dot_zprofile)은 `~/.zprofile`에서 Homebrew와 mise 경로를 준비합니다. [대화형 셸](../home/dot_zshrc)은 `~/.zshrc`에서 Bun 자동 완성과 mise를 활성화합니다. 두 셸 모두 기존 Bun, Kimi, Toolbox 경로를 인식합니다.
@@ -84,6 +89,24 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 Bun의 실행 폴더는 `$BUN_INSTALL/bin`이며 기본값은 `~/.bun/bin`입니다. 셸은 이 폴더를 `~/.local/bin`보다 먼저 검색합니다. 경로를 바꿨다면 `~/.zshenv`에서 `BUN_INSTALL`을 `export`한 뒤 새 터미널을 여세요.
 
 `install`과 `doctor`는 대상 홈의 `.zshenv`를 읽습니다. `packages`만 실행하면 시작 파일을 읽지 않고 현재 환경의 값을 사용합니다. `DEVSETUP_HOME`으로 다른 홈을 지정하면 현재 셸의 `BUN_INSTALL`은 전달하지 않습니다.
+
+Git 설정 파일을 따로 쓴다면 대상 홈의 `.zshenv`에서 `GIT_CONFIG_GLOBAL`을 내보내세요. `install`은 홈 설정을 적용한 뒤 대상 홈의 비대화형 로그인 셸에서 LFS 필터를 확인합니다. 홈 자체가 Git 저장소라면 그 저장소의 로컬 설정은 다른 프로젝트에 적용되지 않습니다.
+
+현재 홈에 설치할 때는 `GIT_CONFIG_GLOBAL`의 출처에 따라 설정 파일을 선택합니다.
+
+- 경로를 지정하지 않았거나 이전 프로필에서 물려받았다면 새 프로필의 경로를 사용합니다. 비대화형 로그인에 지정한 값이 없으면 대화형 로그인에서 확인한 값을 씁니다.
+- 이전 프로필을 정상적으로 확인한 결과 어느 로그인 셸의 경로도 현재 셸에서 받은 값과 일치하지 않으면, 그 값을 직접 지정한 경로로 보고 우선합니다. 앞서 `apply`를 따로 실행해 이전 값이 셸에 남았다면 새 터미널에서 `install`을 다시 실행하세요.
+
+현재 홈의 Git 설정 경로를 확인할 때는 로그인 프로필을 별도로 불러옵니다. 먼저 표준 입력·출력·오류의 터미널 연결 상태를 재현합니다. 파이프나 리디렉션을 사용해 이전 프로필에서 상속값을 확인하지 못하면 세 스트림을 모두 임시 터미널에 연결해 다시 확인합니다. 일치한 조건으로 새 프로필도 확인하며 실제 입력과 출력은 전달하지 않습니다.
+
+기존 `TERM` 외에 `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `COLORTERM`은 현재 홈의 Git 설정을 확인할 때만 전달합니다. 세션 ID나 임의 환경 변수에 따라 경로를 선택하면 이전 셸의 조건을 재현할 수 없어 상속값을 직접 지정한 경로로 판단할 수 있습니다. 이때는 새 터미널에서 활성 경로를 확인하거나 `GIT_CONFIG_GLOBAL`을 직접 지정하세요.
+
+로그인 셸이 시작한 백그라운드 작업은 종료를 기다리지 않습니다. 프로필 확인 중 다음 메시지가 표시되면 시작 파일을 점검한 뒤 `./devsetup install`을 다시 실행하세요.
+
+- **`could not verify GIT_CONFIG_GLOBAL`** — 로그인 셸이 설정 경로를 알려 주기 전에 종료됐거나 확인에 실패했습니다. Git LFS 설정을 건너뛰고 나머지 단계를 마친 뒤 실패를 알립니다. 시작 파일에서 셸을 종료하거나 다른 프로그램으로 교체하는 `exit`, `exec` 등을 확인하세요.
+- **`login profile timed out`** — 프로필 확인 한 번에 5초가 넘어 설치를 중단했습니다. 시작 파일에서 입력을 기다리는 명령이나 편집기 자동 실행을 해제하세요. 이미 적용한 설정은 유지됩니다.
+
+`Git LFS filters depend on Git includeIf`가 표시되면 특정 저장소나 브랜치에서만 필터가 적용됩니다. 현재 홈에서 활성화되지 않은 `includeIf` 규칙의 파일도 확인합니다. 기존 규칙을 보존하기 위해 자동 설정을 건너뛰고 나머지 단계를 마친 뒤 실패를 알립니다. 모든 저장소에서 같은 필터를 쓰려면 해당 설정을 전역 설정이나 조건 없는 `include.path`로 옮기세요. 저장소별 설정이 필요하면 공통 기본값과 조건부 규칙의 적용 순서를 확인하세요.
 
 ### 터미널과 IDE의 버전이 다를 때
 
@@ -101,14 +124,16 @@ devsetup은 `~/.config/git/ignore`와 `~/.config/ghostty/`의 설정과 테마�
 ## 설치 문제 해결
 
 - **pnpm 설치 중 `bad protocol version` 또는 `artifact attestations verification failed`** — 오래된 mise에서 생깁니다. `brew update && brew upgrade mise`로 갱신하고 `./devsetup install`을 다시 실행하세요. 갱신한 뒤에도 실패하면 검증을 끄지 말고 mise의 이슈를 확인하세요. [Sigstore 연결 수정 내역](https://github.com/jdx/mise/pull/16410)
-- **chezmoi의 `unknown flag`** — [chezmoi 2.71.0](https://github.com/twpayne/chezmoi/releases/tag/v2.71.0) 이상이 필요합니다. `brew update && brew upgrade chezmoi` 후 다시 실행하세요.
+- **chezmoi의 `unknown flag`** — [chezmoi 2.71.0](https://github.com/twpayne/chezmoi/releases/tag/v2.71.0) 이상이 필요합니다. `brew update && brew upgrade chezmoi` 후 다시 실행하세요. `command -v chezmoi`가 여전히 예전 설치본을 가리키면 `CHEZMOI_BIN="$(brew --prefix)/bin/chezmoi" ./devsetup status`로 사용할 파일을 지정하세요.
 - **`Bundle cleanup settings` 오류** — 다른 그룹의 패키지가 삭제되지 않도록 설치를 중단합니다. 표시된 [brew.env](https://docs.brew.sh/Manpage#environment)에서 `HOMEBREW_BUNDLE_INSTALL_CLEANUP`과 `HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP`을 확인하세요.
 - **`cannot preserve existing apps or tools` 오류** — 표시된 brew.env가 건너뛸 목록을 새 값으로 바꿔서, 유지하려던 앱이나 도구가 다시 설치될 수 있을 때 중단합니다. 오류에 나온 `HOMEBREW_BUNDLE_CASK_SKIP` 또는 `HOMEBREW_BUNDLE_BREW_SKIP` 줄을 지우거나 `+=`로 바꿔 값을 덧붙이세요.
+- `packages install optional`은 `HOMEBREW_BUNDLE_CASK_SKIP`으로 설치에서 제외한 선택 앱이 없어도 계속합니다. 이미 있던 앱은 설치 후에도 확인합니다.
 - **`Bundle skip settings hide packages` 오류** — `packages check`와 `doctor`는 건너뛰도록 설정한 패키지도 필수 항목으로 확인합니다. 표시된 brew.env의 건너뛸 목록에서 해당 패키지를 빼세요.
 - **`missing app bundles` 오류** — Homebrew에 설치 기록이 있어도 실제 앱이 없으면 검사에 실패합니다. 삭제된 앱은 휴지통에서 복원하거나 해당 앱만 다시 설치하세요. Homebrew의 `--appdir`로 지정한 폴더는 자동으로 확인합니다. 앱을 직접 다른 폴더에 모아 뒀다면 `DEVSETUP_APPS_DIR="/Volumes/Work/Apps" ./devsetup packages check apps`처럼 경로를 지정하세요. 이 값은 `/Applications` 대신 검색할 폴더만 바꿉니다.
 - **`VS Code is missing its code launcher` 오류** — VS Code를 다시 설치한 뒤 `./devsetup packages install apps`를 실행하세요.
 - **기존 도구를 Homebrew 패키지로 바꿀 때** — 기존 도구를 지우고 `./devsetup packages install`을 다시 실행하세요. npm으로 Homebrew의 `bin`에 설치한 EAS CLI는 `npm uninstall -g --prefix "$(brew --prefix)" eas-cli`로 지웁니다.
 - **`doctor`의 `does not find` 오류** — 표시된 셸이 필수 명령을 찾지 못했습니다. `./devsetup packages check`로 설치 여부를 확인하고, 설치되어 있다면 [셸과 설정 경로](#셸과-설정-경로)에서 PATH를 확인하세요.
+- **`doctor`의 `working interpreter` 오류** — 실행 파일의 첫 줄에 적힌 인터프리터와 실행 권한을 확인하세요. `#!/usr/bin/env python3` 같은 단순 명령은 해당 셸의 PATH에서 찾습니다. 실행기가 다시 스크립트를 가리키면 첫 줄을 차례로 읽어 누락된 실행기나 순환 참조를 찾습니다. 줄바꿈이 CRLF라면 명령 끝에 CR이 붙을 수 있으니 첫 줄을 LF로 저장하세요. 예를 들어 `env -- sh`, `env -S sh -e`, `env -u TMPDIR DEBUG=1 sh`에서는 첫 명령인 `sh`를 찾습니다. `--`, `-S`, `-u`, `-i`, `-`, `-v`, `-P`와 변수 대입만 있고 실행할 명령이 없으면 오류로 표시합니다. `PATH=/bin`처럼 경로를 지정하면 다음 스크립트까지 그 경로에서 찾습니다. `-P /bin`은 바로 뒤의 실행 파일을 찾을 때만 사용합니다. PATH를 지우면 macOS 기본값인 `/usr/bin:/bin`에서 찾습니다. 검사 중에 실제 환경 변수는 바꾸지 않습니다. 따옴표나 치환식이 있는 `-S` 명령과 그 밖의 옵션은 해석하지 않고 `env` 자체만 확인합니다.
 - **`doctor`의 JDK 검사 실패** — 홈에서 `mise which java`와 `mise which javac`가 같은 JDK의 `bin`을 가리키는지 확인하세요. [mise JDK 설정](https://mise.jdx.dev/lang/java.html)
 - **앱과 터미널의 버전 불일치** — [셸과 설정 경로](#셸과-설정-경로)에서 실행 경로와 버전을 확인하세요.
 - **홈 파일 적용·복원 중단** — [백업과 복원 안내](../README.md#홈-설정-되돌리기)에서 해당 메시지를 확인하세요.

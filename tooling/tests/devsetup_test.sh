@@ -15,6 +15,7 @@ bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
 unset BASH_ENV CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER ZDOTDIR
+unset GIT_CONFIG_GLOBAL
 unset HOMEBREW_BUNDLE_BREW_SKIP HOMEBREW_BUNDLE_CASK_SKIP HOMEBREW_BUNDLE_MAS_SKIP BUN_INSTALL VSCODE_IPC_HOOK_CLI
 for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
 export HOME="$TEST_ROOT/caller-home"
@@ -137,6 +138,12 @@ if [ "${last##*/}" = Brewfile.apps ]; then
   fi
   [ -z "${DEVSETUP_TEST_CASK_FAIL:-}" ] || exit 1
 fi
+if [ "${last##*/}" = Brewfile.optional ] && [ "$2" = install ] && [ -n "${DEVSETUP_TEST_PROVISION_GHOSTTY:-}" ]; then
+  mv "$DEVSETUP_TEST_PROVISION_GHOSTTY" "$DEVSETUP_APPS_DIR/Ghostty.app" || exit 1
+fi
+if [ -n "${DEVSETUP_TEST_MOVE_RECTANGLE:-}" ]; then
+  mv "$DEVSETUP_APPS_DIR/Rectangle.app" "$DEVSETUP_TEST_MOVE_RECTANGLE" || exit 1
+fi
 if [ "$1" = bundle ] && [ "$2" = install ]; then
   [ -z "${HOMEBREW_BUNDLE_INSTALL_CLEANUP+x}${HOMEBREW_BUNDLE_FORCE_INSTALL_CLEANUP+x}" ] || exit 1
 fi
@@ -210,13 +217,68 @@ mkdir -p "$custom_apps" "$receipt"
 mv "$DEVSETUP_APPS_DIR/Slack.app" "$custom_apps/"
 if run_apps check > "$TEST_ROOT/error" 2>&1; then fail 'a receipt hid a missing app'; fi
 grep -Fq 'Slack.app' "$TEST_ROOT/error" || fail 'check did not identify the missing app'
+if HOMEBREW_BUNDLE_CASK_SKIP=slack run_apps install > "$TEST_ROOT/error" 2>&1; then
+  fail 'an installation opt-out hid a missing required app'
+fi
 printf '{"explicit":{"appdir":"%s"},"env":{"appdir":"/unused"}}\n' "$custom_apps" > "$receipt/config.json"
 run_apps check || fail 'the explicit Homebrew app directory was ignored'
 printf '{"env":{"appdir":"%s"}}\n' "$custom_apps" > "$receipt/config.json"
 run_apps check || fail 'the Homebrew app directory from the environment was ignored'
 mv "$custom_apps/Slack.app" "$DEVSETUP_APPS_DIR/"
+echo 'scenario: optional apps are verified independently of cask receipts, including after installation'
+for app in Ghostty 'GitHub Desktop' Rectangle; do
+  mkdir -p "$DEVSETUP_APPS_DIR/$app.app/Contents"
+  touch "$DEVSETUP_APPS_DIR/$app.app/Contents/Info.plist"
+done
+mv "$DEVSETUP_APPS_DIR/Ghostty.app" "$TEST_ROOT/new-ghostty"
+for action in check install; do
+  if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages "$action" optional > "$TEST_ROOT/error" 2>&1; then
+    fail "packages $action optional accepted a missing Ghostty.app"
+  fi
+  grep -Fqx 'error: missing app bundles: Ghostty.app' "$TEST_ROOT/error" || fail "optional $action missed Ghostty"
+done
+echo 'scenario: only optional installation honors explicit app opt-outs'
+optional_packages() {
+  env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages "$1" optional > "$TEST_ROOT/error" 2>&1
+}
+HOMEBREW_BUNDLE_CASK_SKIP=ghostty optional_packages install || fail 'install rejected a skipped optional app'
+if HOMEBREW_BUNDLE_CASK_SKIP=ghostty optional_packages check; then fail 'an opt-out hid a missing optional app'; fi
+if HOMEBREW_BUNDLE_CASK_SKIP=ghostty-beta optional_packages install; then fail 'an unrelated opt-out hid Ghostty'; fi
+mkdir -p "$HOME/.homebrew"
+echo 'HOMEBREW_BUNDLE_CASK_SKIP+= ghostty' > "$HOME/.homebrew/brew.env"
+optional_packages install || fail 'install ignored an optional app opt-out in brew.env'
+if optional_packages check; then fail 'brew.env hid a missing optional app'; fi
+echo 'HOMEBREW_BUNDLE_CASK_SKIP=github rectangle' > "$HOME/.homebrew/brew.env"
+if HOMEBREW_BUNDLE_CASK_SKIP=ghostty optional_packages install; then fail 'a superseded opt-out hid Ghostty'; fi
+rm "$HOME/.homebrew/brew.env"
+
+env PATH="$clean_path" BREW="$stub_brew" DEVSETUP_TEST_PROVISION_GHOSTTY="$TEST_ROOT/new-ghostty" \
+  "$devsetup" packages install optional 2> /dev/null || fail 'install did not recheck newly installed optional apps'
 env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check optional 2> /dev/null
 has_argument "--file=$REPO_ROOT/Brewfile.optional" || fail 'optional group selected the wrong file'
+has_argument 'skip= ghostty github rectangle ' || fail 'did not keep existing optional apps'
+if DEVSETUP_TEST_MOVE_RECTANGLE="$TEST_ROOT/moved-rectangle" optional_packages install; then
+  fail 'the automatic Bundle skip hid an app that disappeared during installation'
+fi
+grep -Fqx 'error: missing app bundles: Rectangle.app' "$TEST_ROOT/error" || fail 'install did not recheck a kept app'
+mv "$TEST_ROOT/moved-rectangle" "$DEVSETUP_APPS_DIR/Rectangle.app"
+
+echo 'scenario: custom Brewfiles use the command name and reject unmapped app bundles'
+custom_repo="$TEST_ROOT/custom packages"
+mkdir -p "$custom_repo"
+cp "$devsetup" "$custom_repo/"
+echo 'brew "neovim"' > "$custom_repo/Brewfile"
+mkdir -p "$HOME/.local/bin"
+ln -s /usr/bin/true "$HOME/.local/bin/nvim"
+env PATH="$clean_path" BREW="$stub_brew" "$custom_repo/devsetup" packages check 2> /dev/null
+has_argument 'brew-skip= neovim ' || fail 'neovim did not resolve to nvim'
+echo 'cask "example-app"' > "$custom_repo/Brewfile.optional"
+: > "$DEVSETUP_TEST_ARGS"
+if env PATH="$clean_path" BREW="$stub_brew" "$custom_repo/devsetup" packages install optional > "$TEST_ROOT/error" 2>&1; then
+  fail 'an unmapped app cask passed silently'
+fi
+grep -Fq 'unknown app cask: example-app' "$TEST_ROOT/error" || fail 'missing cask mapping had no diagnostic'
+[[ ! -s "$DEVSETUP_TEST_ARGS" ]] || fail 'installed a package before checking the app name'
 : > "$DEVSETUP_TEST_ARGS"
 if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages upgrade > /dev/null 2>&1; then fail 'an unknown package action was accepted'; fi
 if env PATH="$clean_path" BREW="$stub_brew" "$devsetup" packages check games > /dev/null 2>&1; then fail 'an unknown package group was accepted'; fi
@@ -985,6 +1047,29 @@ run_home restore "$first copy" > /dev/null
 [[ "$(cat "$home/.zprofile")" == first ]] || fail 'explicit restore could not select a renamed backup'
 mv "$travel_backups/$second/saved.tsv" "$travel_backups/$second/manifest.tsv"
 
+echo 'scenario: a valid manifest cannot hide a missing or mismatched original'
+snapshot="$travel_backups/20260101-010101"
+mkdir -p "$snapshot/files/subdir"
+printf 'file\t0600\tsubdir/original\nlink\t-\tshortcut\ndir\t755\tother\nnew\t-\tadded\n' > "$snapshot/manifest.tsv"
+saved="$snapshot/files/subdir/original"
+for defect in missing-file wrong-mode missing-link changed-type; do
+  case "$defect" in
+    missing-file) ;;
+    wrong-mode) echo original > "$saved"; chmod 644 "$saved" ;;
+    missing-link) chmod 600 "$saved" ;;
+    changed-type) echo replaced > "$snapshot/files/shortcut" ;;
+  esac
+  output="$(run_home backups 2> "$TEST_ROOT/error")"
+  [[ "$output" == "$first"$'\n'"$second" ]] || fail "backups listed a damaged snapshot ($defect)"
+  grep -Fq "Incomplete backup: inspect $snapshot" "$TEST_ROOT/error" || fail "no warning for $defect"
+  if run_home restore > /dev/null 2>&1; then fail "restore ignored $defect"; fi
+  [[ "$(cat "$home/.zprofile")" == first ]] || fail "restore fell back to a different snapshot ($defect)"
+done
+mv "$snapshot/files/shortcut" "$snapshot/replaced"
+ln -s missing-target "$snapshot/files/shortcut"
+run_home backups | grep -Fx '20260101-010101' >/dev/null || fail 'a saved dangling link is a complete original'
+mv "$snapshot" "$TEST_ROOT/checked-snapshot"
+
 echo 'scenario: an editor saves while restore prepares the replacement'
 mkdir "$TEST_ROOT/restore-bin"
 cat > "$TEST_ROOT/restore-bin/cp" <<'STUB'
@@ -1260,9 +1345,14 @@ STUB
 cat > "$prefix/bin/git" <<'STUB'
 #!/bin/sh
 [ "$HOME" -ef "$PWD" ] || exit 1
+export GIT_CONFIG_NOSYSTEM=1
 case "$*" in
-  'config --get-regexp ^filter[.]lfs[.](clean|smudge|process)$') [ -e "$HOME/lfs-configured" ] ;;
-  'lfs install --skip-repo') [ ! -e "$HOME/lfs-broken" ] && touch "${GIT_CONFIG_GLOBAL:-$HOME/lfs-installed}" ;;
+  config\ *) exec /usr/bin/git "$@" ;;
+  'lfs install --skip-repo')
+    [ ! -e "$HOME/lfs-broken" ] || exit 1
+    touch "$HOME/lfs-installed" || exit 1
+    [ ! -e "$HOME/lfs-no-write" ] || exit 0
+    /usr/bin/git config --global filter.lfs.process synthetic ;;
   *) exit 1 ;;
 esac
 STUB
@@ -1273,7 +1363,8 @@ tools="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes"
 config="${MISE_GLOBAL_CONFIG_FILE:-${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}/config.toml}"
 case "${0##*/}" in node|pnpm|java|javac) exec "$tools/${0##*/}" "$@" ;; esac
 case "$1" in
-  activate) echo 'path=("${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes" $path)' ;;
+  --version) echo '2026.12.16' ;;
+  activate) echo 'export PATH="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME}}/test-runtimes:$PATH"' ;;
   install)
     [ "$PWD" = "$HOME" ] && [ -f "$config" ] && [ -x "$tools/node" ] || exit 1
     [ -z "${MISE_NODE_VERSION:-}${MISE_PYTHON_VERSION:-}" ] || exit 1
@@ -1346,6 +1437,119 @@ for tool in node pnpm java javac; do
     grep -Fxq "ok: $label runs the mise-managed $tool" "$TEST_ROOT/doctor.out" || fail "doctor missed $tool in $label"
   done
 done
+echo 'scenario: doctor catches missing script interpreters without starting clients'
+mv "$prefix/bin/pipx" "$prefix/bin/pipx.saved"
+expect_broken_pipx() {
+  local label
+  if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a broken pipx interpreter'; fi
+  for label in "${shell_labels[@]}"; do
+    grep -Fqx "error: $label cannot find a working interpreter for pipx" "$TEST_ROOT/doctor.out" || fail "doctor missed a broken pipx in $label"
+  done
+}
+for header in "#!$TEST_ROOT/missing-interpreter" '#!/usr/bin/env missing-devsetup-interpreter' \
+    '#!/usr/bin/env' '#!/usr/bin/env --' '#!/usr/bin/env -S' \
+    '#!/usr/bin/env -S --' '#!/usr/bin/env -u' '#!/usr/bin/env -u HOME' '#!/usr/bin/env -i' \
+    '#!/usr/bin/env -S -- missing-devsetup' '#!/usr/bin/env -u TMPDIR missing-devsetup' \
+    '#!/usr/bin/env -- -missing-devsetup' '#!/usr/bin/env -- FOO=bar missing-devsetup' \
+    '#!/usr/bin/env FOO=bar' '#!/usr/bin/env FOO=bar DEBUG=1 missing-devsetup' \
+    '#!/usr/bin/env -S FOO=bar missing-devsetup' '#!/usr/bin/env -i FOO=bar /missing-devsetup' \
+    '#!/usr/bin/env PATH=/bin' '#!/usr/bin/env PATH=/bin ./missing-devsetup' \
+    '#!/usr/bin/env -- missing-devsetup-interpreter' '#!/usr/bin/env -S missing-devsetup@1 run' \
+    $'#!/usr/bin/env -S\tmissing-devsetup -e' $'#!/usr/bin/env -S sh -e\r' \
+    '#!/usr/bin/env missing-devsetup@1' '#!/usr/bin/env @missing-devsetup' \
+    '#!/usr/bin/env missing-devsetup@1 run' $'#!/usr/bin/env missing-devsetup@1\t--flag=value' \
+    '#!/usr/bin/env ./missing-devsetup-interpreter' '#!/usr/bin/env /missing-devsetup-interpreter' '#!/usr/bin/env /bin' \
+    $'#!/usr/bin/env sh\r' $'#!/usr/bin/env sh -e\r' $'#!/bin/sh\r'; do
+  printf '%s\n' "$header" > "$prefix/bin/pipx"
+  chmod +x "$prefix/bin/pipx"
+  expect_broken_pipx
+done
+printf '%s\n' '#!/usr/bin/env sh' 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/pipx"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a valid env shebang'
+echo 'scenario: the target shell IFS does not change how macOS splits a shebang'
+printf '%s\n' "IFS=\$'\\n\\t'" > "$home/.zshenv"
+for header in '#!/usr/bin/env sh' $'#!/usr/bin/env\tsh' '#!/usr/bin/env sh -e' \
+    '#!/usr/bin/env -- sh' '#!/usr/bin/env -S sh -e' $'#!/usr/bin/env -S\tsh -e' \
+    '#!/usr/bin/env -S -- sh' '#!/usr/bin/env -u TMPDIR sh' '#!/usr/bin/env -i /bin/sh' \
+    '#!/usr/bin/env FOO= DEBUG=1 sh' '#!/usr/bin/env -- FOO=bar sh' '#!/usr/bin/env -v sh' \
+    '#!/usr/bin/env PATH=/bin sh' '#!/usr/bin/env -S FOO=bar DEBUG=1 sh' \
+    '#!/usr/bin/env -S "sh" -e' '#!/usr/bin/env -S FOO=bar sh'; do
+  printf '%s\n' "$header" 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/pipx"
+  run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'a custom IFS broke a valid env shebang'
+done
+rm "$home/.zshenv"
+
+echo 'scenario: ksh-style zsh arrays do not change env parsing or truncate the tool list'
+printf '%s\n' 'setopt KSH_ARRAYS' > "$home/.zshenv"
+printf '%s\n' '#!/usr/bin/env sh' 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/pipx"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'ksh arrays hid tools with valid interpreters'
+for label in "${shell_labels[@]}"; do
+  grep -Fqx "ok: $label finds Homebrew and all required CLI tools" "$TEST_ROOT/doctor.out" || fail "ksh arrays truncated the list in $label"
+done
+printf '%s\n' '#!/usr/bin/env -u TMPDIR FOO=bar missing-devsetup' > "$prefix/bin/pipx"
+expect_broken_pipx
+[[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor started a CLI with ksh arrays enabled'
+rm "$home/.zshenv"
+
+echo 'scenario: doctor follows relative PATH entries in the target home for tools and env'
+mkdir "$home/relative-tools"
+printf '%s\n' 'export PATH="relative-tools:$PATH"' > "$home/.zprofile.local"
+cp "$home/.zprofile.local" "$home/.zshrc.local"
+printf '%s\n' '#!/missing-devsetup-interpreter' > "$home/relative-tools/pipx"
+chmod +x "$home/relative-tools/pipx"
+expect_broken_pipx
+chmod -x "$home/relative-tools/pipx"
+printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' > "$home/relative-tools/devsetup-test-helper"
+chmod +x "$home/relative-tools/devsetup-test-helper"
+for helper in devsetup-test-helper ./relative-tools/devsetup-test-helper /bin/sh; do
+  printf '#!/usr/bin/env %s\n' "$helper" > "$prefix/bin/pipx"
+  run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor rejected a valid env command: $helper"
+done
+echo 'scenario: PATH overrides follow nested scripts but env -P only selects the next utility'
+printf '%s\n' '#!/usr/bin/env devsetup-test-helper' > "$home/relative-tools/devsetup-parent"
+chmod +x "$home/relative-tools/devsetup-parent"
+for helper in 'PATH=relative-tools devsetup-parent' '-P relative-tools devsetup-test-helper' \
+    '-Prelative-tools PATH=relative-tools devsetup-parent' '-S-P/bin sh' '-uPATH sh'; do
+  printf '#!/usr/bin/env %s\n' "$helper" > "$prefix/bin/pipx"
+  run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor rejected a valid search path: $helper"
+done
+for helper in 'PATH=/bin devsetup-test-helper' '-i devsetup-test-helper' '-u PATH devsetup-test-helper' \
+    '-P' '-P /bin devsetup-test-helper' '-P relative-tools PATH=/bin devsetup-parent'; do
+  printf '#!/usr/bin/env %s\n' "$helper" > "$prefix/bin/pipx"
+  expect_broken_pipx
+done
+echo 'scenario: env can skip an unlaunchable interpreter but not an env command that started'
+printf '%s\n' '#!/usr/bin/env devsetup-fallback' > "$prefix/bin/pipx"
+printf '%s\n' '#!/missing-devsetup-interpreter' > "$home/relative-tools/devsetup-fallback"
+printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' > "$prefix/bin/devsetup-fallback"
+chmod +x "$home/relative-tools/devsetup-fallback" "$prefix/bin/devsetup-fallback"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor missed a later executable env candidate'
+mkdir "$home/alternate-tools"
+cp "$prefix/bin/devsetup-fallback" "$home/alternate-tools/"
+printf '%s\n' '#!/usr/bin/env -P relative-tools:alternate-tools devsetup-fallback' > "$prefix/bin/pipx"
+expect_broken_pipx
+printf '%s\n' '#!/usr/bin/env devsetup-fallback' > "$prefix/bin/pipx"
+printf '%s\n' '#!/usr/bin/env missing-devsetup' > "$home/relative-tools/devsetup-fallback"
+expect_broken_pipx
+
+echo 'scenario: doctor follows nested env commands and stops on interpreter cycles'
+printf '%s\n' '#!/usr/bin/env devsetup-helper@1' > "$prefix/bin/pipx"
+printf '%s\n' '#!/usr/bin/env devsetup-test-helper' 'touch "$HOME/unexpected-cli-launch"' > "$home/relative-tools/devsetup-helper@1"
+chmod +x "$home/relative-tools/devsetup-helper@1"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a working nested interpreter'
+ln -s devsetup-helper@1 "$home/relative-tools/helper-link"
+for header in '#!/missing-devsetup-interpreter' '#!/usr/bin/env missing-devsetup' '#!/usr/bin/env helper-link' \
+    '#!/usr/bin/env missing-devsetup run'; do
+  printf '%s\n' "$header" > "$home/relative-tools/devsetup-test-helper"
+  expect_broken_pipx
+done
+printf '%s\n' '#!/bin/sh' > "$home/relative-tools/devsetup-test-helper"
+chmod -x "$home/relative-tools/devsetup-test-helper"
+printf '%s\n' '#!/usr/bin/env ./relative-tools/devsetup-test-helper' > "$prefix/bin/pipx"
+expect_broken_pipx
+rm "$home/.zprofile.local" "$home/.zshrc.local"
+[[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor executed a CLI while checking its interpreter'
+mv "$prefix/bin/pipx.saved" "$prefix/bin/pipx"
 if DEVSETUP_TEST_FAILING_BREWFILE=Brewfile run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor passed without the base packages'; fi
 grep -Fqx 'error: base packages are missing; run ./devsetup packages check base' "$TEST_ROOT/doctor.out" || fail 'doctor did not name the missing base packages'
 
@@ -1450,18 +1654,380 @@ has_apps_file || fail 'failed runtimes held back the apps'
 grep -Fq 'brew upgrade mise' "$TEST_ROOT/install.out" || fail 'install did not explain the failed runtimes'
 grep -Fq 'error: login shell could not run the mise-managed node' "$TEST_ROOT/install.out" || fail 'doctor did not follow the failed runtimes'
 mv "$install_home/hidden-node" "$install_home/test-runtimes/node"
+target_git() {
+  env -i PATH="$clean_path" HOME="$install_home" GIT_CONFIG_NOSYSTEM=1 /usr/bin/git -C "$install_home" "$@"
+}
+echo 'scenario: the applied login profile selects the Git config used for LFS'
+target_git config --global --unset filter.lfs.process
+target_git config --file "$install_home/old.gitconfig" filter.lfs.process custom
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"' > "$install_home/.zprofile"
+printf 'overwrite\n' | in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 ||
+  fail 'install failed when replacing an old login profile'
+cmp "$install_home/.zprofile" "$REPO_ROOT/home/dot_zprofile" || fail 'install did not replace the old profile'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'the final login profile is missing Git LFS'
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] ||
+  fail 'install replaced the filter used by the old profile'
+
+echo 'scenario: in the current home only the previous login path is dropped after apply'
+target_git config --global --unset filter.lfs.process
+for config in old override; do
+  printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"' > "$install_home/.zprofile"
+  printf 'overwrite\n' | HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/$config.gitconfig" \
+    in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 ||
+    fail "install failed for the current home with $config Git config"
+  [[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'install inherited the replaced login profile'
+  [[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] ||
+    fail 'install overwrote the previous login filter'
+done
+[[ "$(target_git config --file "$install_home/override.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'install dropped an explicit override that differs from the previous login profile'
+
+echo 'scenario: a replaced profile supplied the old Git config only to interactive logins'
+for profile in interactive different zshrc; do
+  target_git config --global --unset filter.lfs.process
+  profile_home="$install_home"
+  startup="$install_home/.zprofile"
+  if [[ "$profile" == zshrc ]]; then startup="$install_home/.zshrc"; fi
+  printf '%s\n' 'print -rn -- startup' > "$startup"
+  if [[ "$profile" == different ]]; then
+    profile_home="$TEST_ROOT/home-link"
+    ln -s "$install_home" "$profile_home"
+    printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/plain.gitconfig"' >> "$startup"
+  fi
+  printf '%s\n' 'if [[ -o interactive ]]; then export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"; fi' >> "$startup"
+  printf 'overwrite\n' | HOME="$profile_home" GIT_CONFIG_GLOBAL="$profile_home/old.gitconfig" \
+    in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 ||
+    fail 'install failed when replacing an interactive login profile'
+  [[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'install inherited the old interactive login path'
+  [[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom && ! -e "$install_home/plain.gitconfig" ]] ||
+    fail 'install changed Git settings from a replaced profile'
+done
+
+echo 'scenario: a terminal-only login setting recognizes stdout and stderr without exposing startup output'
+target_git config --global --unset filter.lfs.process
+cat > "$install_home/.zprofile" <<'ZSH'
+if [[ -t 1 && -t 2 ]]; then
+  export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"
+  print -r -- startup-marker
+  print -r -- startup-marker >&2
+  print -r -- startup-marker >/dev/tty
+  if [[ -t 0 ]] || read -t 1 -r reply; then touch "$HOME/unexpected-input"; fi
+fi
+ZSH
+env HOME="$install_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" \
+  GIT_CONFIG_GLOBAL="$install_home/old.gitconfig" XDG_STATE_HOME="$install_home/.local/state" \
+  /usr/bin/script -q /dev/null /bin/sh -c 'printf "overwrite\n" | "$@"' sh "$devsetup" install --cli-only \
+  </dev/null > "$TEST_ROOT/terminal.out" 2>&1 || fail 'install failed with a terminal-only login setting'
+cmp "$install_home/.zprofile" "$REPO_ROOT/home/dot_zprofile" || fail 'the terminal probe consumed the apply answer'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'install kept the terminal-only login setting'
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] || fail 'install modified the old terminal filter'
+[[ ! -e "$install_home/unexpected-input" ]] || fail 'login probe allowed interactive input'
+if grep -Fq 'startup-marker' "$TEST_ROOT/terminal.out"; then fail 'terminal login probe leaked startup output'; fi
+
+target_git config --global --unset filter.lfs.process
+echo 'scenario: an unset terminal Git path is not replaced by a redirected login setting'
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"' > "$install_home/.zprofile"
+printf '%s\n' 'if [[ ! -t 1 && -z ${GIT_CONFIG_GLOBAL-} ]]; then export GIT_CONFIG_GLOBAL="$HOME/batch.gitconfig"; fi' > "$install_home/.zprofile.local"
+env HOME="$install_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" \
+  GIT_CONFIG_GLOBAL="$install_home/.gitconfig" XDG_STATE_HOME="$install_home/.local/state" \
+  /usr/bin/script -q /dev/null /bin/sh -c 'printf "overwrite\n" | "$@"' sh "$devsetup" install --cli-only \
+  </dev/null > "$TEST_ROOT/terminal.out" 2>&1 || fail 'install failed with an unset terminal Git setting'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'install missed the terminal default'
+[[ ! -e "$install_home/batch.gitconfig" ]] || fail 'install wrote to the redirected login path'
+rm "$install_home/.zprofile.local"
+target_git config --global --unset filter.lfs.process
+
+echo 'scenario: piping the apply answer does not hide the original terminal login setting'
+for config in piped-override old; do
+  printf '%s\n' 'if [[ -t 0 && -t 1 && -t 2 ]]; then export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"; fi' > "$install_home/.zprofile"
+  printf '%s\n' 'if [[ -t 0 ]]; then export GIT_CONFIG_GLOBAL="$HOME/piped.gitconfig"; fi' > "$install_home/.zprofile.local"
+  env HOME="$install_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" \
+    GIT_CONFIG_GLOBAL="$install_home/$config.gitconfig" XDG_STATE_HOME="$install_home/.local/state" \
+    /usr/bin/script -q /dev/null /bin/sh -c 'printf "overwrite\n" | "$@"' sh "$devsetup" install --cli-only \
+    </dev/null > "$TEST_ROOT/terminal.out" 2>&1 || fail 'install failed with a piped apply answer'
+  if [[ "$config" == piped-override ]]; then
+    [[ ! -e "$install_home/piped.gitconfig" ]] || fail 'the terminal login overrode a direct setting'
+    [[ "$(target_git config --file "$install_home/piped-override.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+      fail 'the piped install dropped a direct setting'
+  fi
+done
+[[ "$(target_git config --file "$install_home/piped.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'the piped install missed the new terminal login setting'
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] ||
+  fail 'the piped install replaced the old filter'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'the piped install changed the default'; fi
+rm "$install_home/.zprofile.local"
+
+echo 'scenario: only the current home uses terminal details to recognize a replaced profile'
+cat > "$install_home/.zprofile" <<'ZSH'
+if [[ -n "${TERM_SESSION_ID-}${TERM_PROGRAM_EXTRA-}${DEVSETUP_TEST_OTHER-}" ]]; then touch "$HOME/unexpected-variable"; fi
+if [[ "${TERM_PROGRAM-}" == Apple_Terminal ]]; then export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"; fi
+ZSH
+cat > "$install_home/.zprofile.local" <<'ZSH'
+if [[ "${TERM_PROGRAM_VERSION-}" == 500 && "${COLORTERM-}" == truecolor ]]; then
+  export GIT_CONFIG_GLOBAL="$HOME/terminal.gitconfig"
+fi
+ZSH
+printf 'overwrite\n' | HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/old.gitconfig" \
+  TERM_PROGRAM=Apple_Terminal TERM_PROGRAM_VERSION=500 COLORTERM=truecolor \
+  TERM_SESSION_ID=synthetic TERM_PROGRAM_EXTRA=synthetic DEVSETUP_TEST_OTHER=synthetic \
+  in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with a terminal-specific Git setting'
+[[ ! -e "$install_home/unexpected-variable" ]] || fail 'login probe passed unrelated environment variables'
+[[ "$(target_git config --file "$install_home/terminal.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'install missed the terminal-specific replacement path'
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] ||
+  fail 'install replaced the old terminal filter'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default instead of the terminal setting'; fi
+TERM_PROGRAM=Apple_Terminal TERM_PROGRAM_VERSION=500 COLORTERM=truecolor \
+  in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed in another home'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'another home inherited terminal details'
+rm "$install_home/.zprofile.local"
+target_git config --global --unset filter.lfs.process
+
+echo 'scenario: a read-only login setting supports both the selected file and a direct override'
+printf '%s\n' 'typeset -rx GIT_CONFIG_GLOBAL="$HOME/readonly.gitconfig"' 'setopt ERR_EXIT' > "$install_home/.zlogin"
+(
+  unset GIT_CONFIG_GLOBAL
+  HOME="$install_home" in_install_home install --cli-only
+) </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install tried to reassign a read-only Git setting'
+[[ "$(target_git config --file "$install_home/readonly.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'install missed the read-only Git setting'
+rm "$install_home/readonly.gitconfig"
+HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/readonly-override.gitconfig" \
+  in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install lost a direct override to a read-only setting'
+[[ "$(target_git config --file "$install_home/readonly-override.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'install did not use the direct override'
+[[ ! -e "$install_home/readonly.gitconfig" ]] || fail 'install also wrote the read-only login path'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default despite a read-only login setting'; fi
+rm "$install_home/.zlogin"
+
+echo 'scenario: a failed login check cannot select a batch config or turn an inherited setting into an override'
+cat > "$install_home/.zprofile.local" <<'ZSH'
+if [[ ! -e "$HOME/mise-installed" ]]; then
+  if [[ -o interactive ]]; then
+    touch "$HOME/probe-ran"
+    exit "$(<"$HOME/probe-status")"
+  fi
+  if [[ -z "${MISE_OFFLINE-}" ]]; then export GIT_CONFIG_GLOBAL="$HOME/batch.gitconfig"; fi
+fi
+ZSH
+for setting in unset inherited; do
+  rm -f "$install_home/mise-installed" "$install_home/lfs-installed" "$install_home/probe-ran"
+  # A profile can exit successfully without ever returning its setting.
+  if [[ "$setting" == unset ]]; then echo 0; else echo 71; fi > "$install_home/probe-status"
+  if (
+    unset GIT_CONFIG_GLOBAL
+    if [[ "$setting" == inherited ]]; then export GIT_CONFIG_GLOBAL="$install_home/inherited.gitconfig"; fi
+    HOME="$install_home" in_install_home install --cli-only
+  ) </dev/null > "$TEST_ROOT/install.out" 2>&1; then
+    fail "install guessed a Git setting after an incomplete login check ($setting)"
+  fi
+  [[ -e "$install_home/probe-ran" ]] || fail 'install never checked the interactive profile'
+  grep -Fq 'could not verify GIT_CONFIG_GLOBAL' "$TEST_ROOT/install.out" || fail 'install did not explain the failed login check'
+  [[ ! -e "$install_home/lfs-installed" && ! -e "$install_home/batch.gitconfig" && ! -e "$install_home/inherited.gitconfig" ]] ||
+    fail 'install tried to configure LFS with an unverified path'
+  [[ -e "$install_home/mise-installed" ]] || fail 'a failed Git check held back runtime installation'
+  grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'a failed Git check held back doctor'
+done
+rm "$install_home/.zprofile.local"
+
+echo 'scenario: login background jobs can outlive LFS setup, runtime checks and doctor'
+cat > "$install_home/.zprofile.local" <<'ZSH'
+if [[ ! -e "$HOME/job-timeout" ]]; then
+  setopt NO_BG_NICE
+  (
+    repeat 150; do
+      [[ -d "$HOME" && ! -e "$HOME/release-jobs" ]] || exit 0
+      sleep 0.05
+    done
+    touch "$HOME/job-timeout"
+  ) &!
+  touch "$HOME/job-started"
+fi
+ZSH
+HOME="$install_home" in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 ||
+  fail 'a background job broke the login checks'
+touch "$install_home/release-jobs"
+[[ -e "$install_home/job-started" && ! -e "$install_home/job-timeout" ]] || fail 'install waited for a login background job'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'install missed the shared LFS filter'
+target_git config --global --unset filter.lfs.process
+rm "$install_home/.zprofile.local"
+
+echo 'scenario: a blocked login probe times out before Git configuration with or without a terminal'
+cat > "$install_home/.zshrc.local" <<'ZSH'
+if [[ -t 0 && -t 1 && -t 2 ]]; then
+  print -r -- "$$" > "$HOME/terminal-pid"
+  exec /bin/sleep 12 </dev/tty 2>/dev/tty
+elif [[ ! -t 0 && ! -t 1 && ! -t 2 && ! -e "$HOME/redirected-pid" ]]; then
+  print -r -- "$$" > "$HOME/redirected-pid"
+  exec /bin/sleep 12
+fi
+ZSH
+for connection in terminal redirected; do
+  probe=("$devsetup" install --cli-only)
+  if [[ "$connection" == terminal ]]; then probe=(/usr/bin/script -q /dev/null "${probe[@]}"); fi
+  if env -u GIT_CONFIG_GLOBAL HOME="$install_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" \
+    XDG_STATE_HOME="$install_home/.local/state" "${probe[@]}" </dev/null > "$TEST_ROOT/terminal.out" 2>&1; then
+    fail "install continued after a blocked $connection login"
+  fi
+  grep -Fq 'login profile timed out' "$TEST_ROOT/terminal.out" || fail 'install did not explain the login timeout'
+  [[ -s "$install_home/$connection-pid" ]] || fail "install did not check the $connection login"
+  if kill -0 "$(<"$install_home/$connection-pid")" 2>/dev/null; then fail 'install left a login program running'; fi
+  if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install guessed a Git path after a timeout'; fi
+done
+rm "$install_home/.zshrc.local"
+
+echo 'scenario: an earlier apply can leave an override indistinguishable from one set by the caller'
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"' > "$install_home/.zprofile"
+printf 'overwrite\n' | HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/old.gitconfig" \
+  in_install_home apply > "$TEST_ROOT/apply.out" 2>&1 || fail 'standalone apply failed to replace the profile'
+for config in old explicit; do
+  HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/$config.gitconfig" \
+    in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed after a standalone apply'
+  grep -Fq 'GIT_CONFIG_GLOBAL from this shell' "$TEST_ROOT/install.out" || fail 'install did not explain the inherited Git setting'
+  if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default Git config despite an override'; fi
+done
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] || fail 'install changed a custom Git filter'
+[[ "$(target_git config --file "$install_home/explicit.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install ignored the explicit Git override'
+
+echo 'scenario: the current home uses the interactive login with or without an inherited setting'
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/active.gitconfig"' > "$install_home/.zshrc.local"
+for config in unset inherited; do
+  (
+    unset GIT_CONFIG_GLOBAL
+    if [[ "$config" == inherited ]]; then export GIT_CONFIG_GLOBAL="$install_home/active.gitconfig"; fi
+    HOME="$install_home" in_install_home install --cli-only
+  ) </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail "install failed with $config interactive setting"
+  [[ "$(target_git config --file "$install_home/active.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install ignored an active login setting'
+  if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default despite an active login setting'; fi
+  rm "$install_home/active.gitconfig"
+done
+
+echo 'scenario: an explicit override takes precedence over both login settings'
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/profile.gitconfig"' > "$install_home/.zshenv"
+HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/direct override.gitconfig" \
+  in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with an explicit Git override'
+[[ "$(target_git config --file "$install_home/direct override.gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'login startup replaced an explicit Git override'
+[[ ! -e "$install_home/profile.gitconfig" && ! -e "$install_home/active.gitconfig" ]] || fail 'install changed a login setting despite an override'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default despite an explicit override'; fi
+rm "$install_home/.zshenv"
+
+if /bin/zsh -fc 'zmodload zsh/zpty' 2>/dev/null; then
+  echo 'scenario: Ctrl-C during interactive profile detection stops install before apply'
+  printf '%s\n' 'touch "$HOME/probe-start"' 'sleep 5' > "$install_home/.zshrc"
+  env HOME="$install_home" PATH="$clean_path" HOMEBREW_PREFIX="$prefix" XDG_STATE_HOME="$install_home/.local/state" \
+    GIT_CONFIG_GLOBAL="$install_home/direct.gitconfig" /bin/zsh -f -s "$devsetup" <<'ZSH' || fail 'Ctrl-C did not stop the installer during profile detection'
+zmodload zsh/zpty || exit 1
+devsetup=$1
+zpty -b session 'trap : INT; "$devsetup" install --cli-only; print -r -- $? > "$HOME/probe-exit"'
+repeat 150; do
+  [[ ! -e "$HOME/probe-start" ]] || break
+  sleep 0.05
+done
+[[ -e "$HOME/probe-start" ]] || exit 1
+zpty -w -n session $'\x03'
+repeat 60; do
+  [[ ! -s "$HOME/probe-exit" ]] || break
+  sleep 0.05
+done
+[[ -s "$HOME/probe-exit" && "$(<"$HOME/probe-exit")" == 130 ]]
+ZSH
+fi
+
+echo 'scenario: apply switches Git config without waiting for a background job in the old profile'
+cat > "$install_home/.zshrc" <<'ZSH'
+export GIT_CONFIG_GLOBAL="$HOME/old.gitconfig"
+(
+  repeat 100; do
+    [[ "$(<"$HOME/.zshrc")" == *probe-timeout* ]] || exit 0
+    sleep 0.05
+  done
+  touch "$HOME/probe-timeout"
+) &!
+ZSH
+printf '%s\n' 'print -rn -- startup' 'export GIT_CONFIG_GLOBAL="$HOME/new path.gitconfig"' > "$install_home/.zshrc.local"
+printf 'overwrite\n' | HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/old.gitconfig" \
+  in_install_home install --cli-only > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with a changed interactive login setting'
+[[ ! -e "$install_home/probe-timeout" ]] || fail 'install waited for a background job from the old profile'
+[[ "$(target_git config --file "$install_home/new path.gitconfig" --get filter.lfs.process)" == synthetic ]] || fail 'install missed the new login path'
+[[ "$(target_git config --file "$install_home/old.gitconfig" --get filter.lfs.process)" == custom ]] || fail 'install changed the old login filter'
+if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install wrote the default instead of the new login path'; fi
+rm "$install_home/.zshrc.local"
+
 touch "$install_home/lfs-broken"
 if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install reported success without Git LFS'; fi
 grep -Fqx 'error: Git LFS was not set up; run git lfs install --skip-repo' "$TEST_ROOT/install.out" || fail 'install did not explain the Git LFS failure'
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'a Git LFS failure held back the later steps'
 rm "$install_home/lfs-broken"
+touch "$install_home/lfs-no-write"
+if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then fail 'install did not verify Git LFS filters'; fi
+grep -Fq 'Git LFS was not set up' "$TEST_ROOT/install.out" || fail 'install missed a silent Git LFS failure'
+rm "$install_home/lfs-no-write"
 
 echo 'scenario: install leaves Git LFS filters that are already set'
 rm "$install_home/lfs-installed"
-touch "$install_home/lfs-configured"
+target_git config --global filter.lfs.smudge kept
 in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed with existing Git LFS filters'
 [[ ! -e "$install_home/lfs-installed" ]] || fail 'install replaced the existing Git LFS filters'
-rm "$install_home/lfs-configured"
+target_git config --global --unset filter.lfs.smudge
+
+echo 'scenario: a filter active only in another checkout keeps its precedence'
+project="$install_home/work/project"
+rules="$install_home/config rules"
+mkdir -p "$project" "$rules"
+target_git init -q --template= "$project"
+target_git config --global include.path 'config rules/shared'
+target_git config --file "$rules/shared" 'includeIf.gitdir:~/work/.path' 'work settings'
+target_git config --file "$rules/work settings" filter.lfs.process custom
+[[ "$(target_git -C "$project" config --get filter.lfs.process)" == custom ]] || fail 'the work rule did not match'
+cp "$install_home/.gitconfig" "$TEST_ROOT/work.gitconfig"
+if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then
+  fail 'install ignored a conditional filter outside the home checkout'
+fi
+grep -Fq 'Git LFS filters depend on Git includeIf' "$TEST_ROOT/install.out" || fail 'install missed the work filter'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'conditional filters held back doctor'
+[[ ! -e "$install_home/lfs-installed" ]] || fail 'install tried to override a filter in another checkout'
+cmp "$install_home/.gitconfig" "$TEST_ROOT/work.gitconfig" || fail 'install modified conditional Git settings'
+[[ "$(target_git -C "$project" config --get filter.lfs.process)" == custom ]] || fail 'the work filter lost precedence'
+
+echo 'scenario: an unrelated conditional setting does not block shared Git LFS setup'
+target_git config --file "$rules/work settings" --unset filter.lfs.process
+target_git config --file "$rules/work settings" color.ui auto
+in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'an unrelated includeIf blocked LFS setup'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'shared Git LFS setup was skipped'
+target_git config --global --unset include.path
+target_git config --global --unset filter.lfs.process
+
+echo 'scenario: a home repository cannot mask missing global LFS setup in the target login shell'
+target_git init -q --template=
+target_git config --local filter.lfs.process local-only
+printf '%s\n' 'export GIT_CONFIG_GLOBAL="$HOME/login gitconfig"' > "$install_home/.zshenv"
+in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install failed in a Git checkout'
+[[ "$(target_git config --file "$install_home/login gitconfig" --get filter.lfs.process)" == synthetic ]] ||
+  fail 'install did not configure LFS in the login shell Git config'
+[[ "$(target_git config --local --get filter.lfs.process)" == local-only ]] || fail 'install replaced the local LFS filter'
+[[ ! -e "$TEST_ROOT/caller-only-gitconfig" ]] || fail 'install wrote the caller Git config'
+
+echo 'scenario: the home checkout cannot turn conditional LFS filters into shared filters'
+login_git="$install_home/login gitconfig"
+filter_file="$install_home/checkout filters"
+target_git config --file "$login_git" --unset filter.lfs.process
+target_git config --file "$filter_file" filter.lfs.process custom
+target_git config --file "$login_git" "includeIf.gitdir:$install_home/.git.path" "$filter_file"
+cp "$login_git" "$TEST_ROOT/conditional.gitconfig"
+rm "$install_home/lfs-installed"
+if in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1; then
+  fail 'install treated a home-only includeIf as shared LFS setup'
+fi
+grep -Fq 'Git LFS filters depend on Git includeIf' "$TEST_ROOT/install.out" || fail 'install did not identify conditional LFS setup'
+grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'conditional LFS setup held back the remaining steps'
+[[ ! -e "$install_home/lfs-installed" ]] || fail 'install tried to override a conditional LFS filter'
+cmp "$login_git" "$TEST_ROOT/conditional.gitconfig" || fail 'install changed the conditional Git config'
+target_git config --file "$login_git" include.path "$filter_file"
+in_install_home install --cli-only < /dev/null > "$TEST_ROOT/install.out" 2>&1 || fail 'install rejected an unconditional include'
+[[ ! -e "$install_home/lfs-installed" ]] || fail 'install replaced an included shared LFS filter'
+rm "$install_home/.zshenv"
 
 echo 'scenario: Ctrl-C ends the installation instead of moving on to the next step'
 code=0
@@ -1680,10 +2246,41 @@ mv "$home/other-jdk/javac" "$home/test-runtimes/javac"
 echo 'scenario: doctor accepts mise shims and detects a shadowed tool in a non-login shell'
 mkdir "$home/test-shims" "$home/test-shadow"
 for tool in node pnpm java javac; do ln -s "$prefix/bin/mise" "$home/test-shims/$tool"; done
+ln -s "$prefix/bin" "$home/relative-bin"
+for dir in test-runtimes test-shims; do
+  printf 'path=(%s relative-bin "$HOME/.local/bin" /usr/bin /bin /usr/sbin /sbin)\n' "$dir" > "$home/.zprofile.local"
+  cp "$home/.zprofile.local" "$home/.zshrc.local"
+  run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail "doctor rejected relative PATH entries for mise and $dir"
+done
+rm "$home/.zprofile.local"
+echo 'scenario: doctor verifies explicit command hashes without launching unrelated commands'
+for hashed in '$HOME/test-runtimes/node' 'test-runtimes/node' '$HOME/test-shims/node'; do
+  printf 'hash node="%s"\n' "$hashed" > "$home/.zshrc.local"
+  run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a working mise command hash'
+done
+echo 'scenario: doctor accepts a literal runtime alias without interpreting shell expressions'
+ln -s "$home/test-runtimes/node" "$prefix/alias-node"
+printf '%s\n' 'alias node="$HOMEBREW_PREFIX/alias-node"' > "$home/.zshrc.local"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a literal alias for the managed runtime'
+ln -s "$home/test-runtimes/node" "$prefix/node:22"
+printf '%s\n' 'alias node="$HOMEBREW_PREFIX/node:22"' > "$home/.zshrc.local"
+run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected a colon in a literal alias path'
+printf '%s\n' '#!/bin/sh' 'touch "$HOME/unexpected-cli-launch"' > "$home/test-shadow/node"
+chmod +x "$home/test-shadow/node"
+for shadow in 'hash node="$HOME/test-shadow/node"' 'hash node="$HOME/missing/node"' \
+    'alias node="$HOMEBREW_PREFIX/bin/mise"' \
+    'alias node="$HOMEBREW_PREFIX/alias-node --version"' 'alias node="test-runtimes/node"' \
+    'alias node="$HOMEBREW_PREFIX/alias-node; touch \"\$HOME/unexpected-cli-launch\""' \
+    'alias node="$HOME/test-shadow/node"' 'node() { touch "$HOME/unexpected-cli-launch"; }'; do
+  printf '%s\n' "$shadow" > "$home/.zshrc.local"
+  if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a shadowed or missing Node command'; fi
+  for label in 'login shell' 'non-login interactive shell'; do
+    grep -Fq "error: $label could not run the mise-managed node" "$TEST_ROOT/doctor.out" || fail 'doctor missed the shadowed Node command'
+  done
+  [[ ! -e "$home/unexpected-cli-launch" ]] || fail 'doctor executed a shadowed Node command'
+done
 printf '%s\n' 'path=("$HOME/test-shims" $path)' > "$home/.zshrc.local"
 run_doctor > "$TEST_ROOT/doctor.out" 2>&1 || fail 'doctor rejected working mise shims'
-printf '#!/bin/sh\nexit 0\n' > "$home/test-shadow/node"
-chmod +x "$home/test-shadow/node"
 printf '%s\n' '[[ -o login ]] || path=("$HOME/test-shadow" $path)' >> "$home/.zshrc.local"
 if run_doctor > "$TEST_ROOT/doctor.out" 2>&1; then fail 'doctor accepted a shadowed node'; fi
 grep -Fq 'error: non-login interactive shell could not run the mise-managed node' "$TEST_ROOT/doctor.out" || fail 'doctor missed the shadowed node'
