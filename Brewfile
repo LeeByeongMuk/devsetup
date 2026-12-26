@@ -1,4 +1,4 @@
-# Required command-line tools. Preview with ./devsetup packages check
+# Default command-line tools. Preview with ./devsetup packages check
 brew "chezmoi"
 brew "jq"
 brew "ripgrep"

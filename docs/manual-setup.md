@@ -2,7 +2,7 @@
 
 [빠른 시작](../README.md#빠른-시작) 중 오류가 나면 [설치 문제 해결](#설치-문제-해결)을 보세요. `./devsetup` 명령은 devsetup 폴더에서 실행합니다.
 
-[VS Code](#vs-code) · [Ghostty](#ghostty) · [Herdr](#herdr-알림) · [macOS](#macos) · [프로젝트별 도구](#프로젝트별-도구) · [앱과 계정](#앱과-계정) · [셸과 경로](#셸과-설정-경로)
+[VS Code](#vs-code) · [Ghostty](#ghostty) · [Herdr](#herdr-알림) · [macOS](#macos) · [프로젝트별 도구](#프로젝트별-도구) · [모바일 빌드 준비](#모바일-빌드-준비) · [앱과 계정](#앱과-계정) · [셸과 경로](#셸과-설정-경로)
 
 ## VS Code
 
@@ -64,10 +64,51 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 | 작업 | 확인 순서 |
 | --- | --- |
 | 웹과 Git 훅 | 프로젝트 루트와 하위 폴더에서 `node --version`과 `pnpm --version` 또는 `npm --version`을 비교하세요. `git -C`는 현재 셸의 Node 경로를 물려줄 수 있으므로 먼저 저장소로 이동하세요. [Git 훅](https://git-scm.com/docs/githooks) · [mise 경로 선택](https://mise.jdx.dev/dev-tools/shims.html) |
+| Playwright | 프로젝트에서 의존성을 설치한 뒤 [해당 버전의 브라우저](https://playwright.dev/docs/browsers)를 받으세요. 예를 들어 Chromium의 헤드리스 셸만 쓰는 npm 워크스페이스에서는 그 폴더에서 `npm exec -- playwright install --only-shell chromium`을 실행합니다. |
 | Android | [Gradle Wrapper와 JDK 호환성](https://docs.gradle.org/current/userguide/compatibility.html)을 확인하고 [IDE의 Gradle JDK와 `JAVA_HOME`](https://developer.android.com/build/jdks)을 맞추세요. JDK 17이 필요하면 `mise.local.toml`의 `[tools]`에 `java = "temurin-17"`을 지정합니다. SDK·Build Tools·NDK는 프로젝트 요구사항에 맞춥니다. |
-| iOS | [Xcode](#앱과-계정)와 필요한 시뮬레이터를 설치하세요. |
+| iOS | [Xcode와 빌드 도구](#모바일-빌드-준비), 필요한 시뮬레이터를 설치하세요. |
 | 컨테이너 | Docker Desktop을 열고 권한을 검토한 뒤 `docker version`에 서버 정보가 나오는지 확인하세요. |
 | Python | `uv.lock`이 있으면 `uv sync --locked`로 설치하세요. |
+
+## 모바일 빌드 준비
+
+[Expo 앱을 로컬에서 빌드](https://docs.expo.dev/build-reference/local-builds/)할 때 필요한 도구는 플랫폼에 따라 다릅니다. EAS 클라우드에서만 빌드한다면 로컬 빌드용 팩은 꺼 두어도 됩니다.
+
+| 목적 | devsetup 폴더에서 실행할 명령 |
+| --- | --- |
+| 기본 설치에 모바일 팩 추가 | `./devsetup install`에서 `10`으로 팩 전체를 선택하거나 `d 10`으로 항목 선택 |
+| 기존 개발 환경에 모바일 패키지만 추가 | `./devsetup packages install mobile` |
+| 기존 환경에서 셸 경로 설정만 갱신 | `./devsetup install --only shell` |
+| 새 Mac에 Expo와 iOS 빌드 도구만 준비 | `./devsetup install --only git,node,eas-cli,shell,ruby,cocoapods,fastlane` |
+| 새 Mac에 Expo와 Android 빌드 도구만 준비 | `./devsetup install --only git,node,eas-cli,java,shell,android-studio` |
+
+`--only`는 바로 설치를 시작합니다. 먼저 선택 범위를 확인하려면 명령 끝에 `--dry-run`을 붙이세요. `packages install mobile`은 셸 설정을 변경하지 않습니다. 설정을 갱신한 뒤에는 새 터미널을 여세요.
+
+### iOS
+
+1. [Xcode](#앱과-계정)를 열어 라이선스와 필요한 구성 요소를 확인하세요. [Settings → Locations → Command Line Tools](https://developer.apple.com/documentation/xcode/configuring-command-line-tools-settings)에서 사용할 Xcode를 선택합니다. `xcode-select -p`로 활성 경로를, `xcrun --sdk iphoneos --show-sdk-path`로 iOS SDK를 확인하세요.
+2. `ruby -v`, `bundle --version`, `pod --version`을 확인하세요. [셸 설정](../home/dot_config/devsetup/mobile.zsh)은 Ruby가 없거나 macOS 기본 Ruby를 쓰는 경우 Homebrew Ruby를 먼저 찾습니다.
+3. [Fastlane을 Bundler로 관리](https://docs.fastlane.tools/getting-started/ios/setup/)하는 프로젝트에서는 신뢰할 수 있는 `Gemfile`과 `Gemfile.lock`을 확인한 뒤 해당 폴더에서 `bundle install`과 `bundle exec fastlane lanes`를 실행하세요. devsetup은 프로젝트의 Gem 버전이나 서명 정보를 변경하지 않습니다.
+
+### Android
+
+1. Android Studio의 SDK Manager에서 프로젝트에 맞는 SDK Platform, Build-Tools, Platform-Tools와 [NDK (Side by side)](https://developer.android.com/studio/projects/install-ndk)를 설치하고 라이선스를 확인하세요. 에뮬레이터가 필요하면 시스템 이미지와 가상 기기도 준비합니다.
+2. 새 터미널에서 `adb version`을 확인하세요. 셸은 [`ANDROID_HOME`](https://developer.android.com/tools/variables), 기존 `ANDROID_SDK_ROOT`, `~/Library/Android/sdk` 순으로 경로를 정합니다. 해당 폴더가 있으면 `ANDROID_HOME`을 내보내고 설치된 도구의 경로를 추가합니다. 다른 위치를 쓸 때는 `~/.zshenv`에서 `ANDROID_HOME`을 내보내세요.
+3. SDK가 있고 `JAVA_HOME`이 비어 있으면 [mise의 JDK](https://mise.jdx.dev/lang/java.html#java-home)를 사용합니다. `java -version`과 `javac -version`이 모두 실행되는지 확인하고 [프로젝트의 Gradle JDK](#프로젝트별-도구)도 맞춰 주세요.
+
+### 준비 상태 확인
+
+`./devsetup packages check mobile`은 [모바일 패키지](../Brewfile.mobile)와 Android Studio 앱을 확인합니다. 일부만 설치했다면 [선택 화면](../README.md#환경팩-선택)에 표시된 `./devsetup doctor --only …` 명령을 쓰세요.
+
+Expo 로컬 빌드에 필요한 도구는 아래 명령으로 확인하세요. 세 명령 모두 로그인 셸에서 Node.js·npm·EAS CLI 경로를 확인합니다.
+
+| 명령 | 추가로 검사하는 항목 |
+| --- | --- |
+| `./devsetup doctor --mobile ios` | Ruby 3.3 이상, Bundler 2.4 이상, Fastlane 경로, CocoaPods, 활성 Xcode와 iOS SDK |
+| `./devsetup doctor --mobile android` | Android Studio, JDK와 `JAVA_HOME`, SDK Platform·Build-Tools·Platform-Tools, `adb` 경로, NDK |
+| `./devsetup doctor --mobile` | 두 플랫폼의 전체 항목 |
+
+Android에서 Fastlane을 쓸 때는 [프로젝트의 Bundler 설정](#ios)도 확인하세요. 프로젝트별 SDK 버전, 계정 로그인, 서명과 실제 빌드는 프로젝트에서 확인합니다.
 
 ## 앱과 계정
 
@@ -80,7 +121,8 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 ## Brewfile 수정
 
 - **명령줄 도구** · 기본 목록의 패키지마다 `doctor`가 같은 이름의 명령을 찾습니다. 패키지명이 `neovim`이고 명령이 `nvim`인 경우처럼 이름이 다르면 [devsetup](../devsetup)의 `cli_tools`에 대응을 추가하세요. 실행 명령이 없는 라이브러리는 기본 목록에 넣으면 진단에 실패합니다.
-- **앱** · `Brewfile.apps`와 `Brewfile.optional`에 앱 cask를 추가할 때는 `scan_apps`에 실제 `.app` 이름도 등록하세요. 두 그룹 모두 검사 시점과 설치 직후에 앱 번들을 확인합니다. `font-*` 글꼴과 App Store 앱은 Bundle에서 확인합니다.
+- **앱** · `Brewfile.apps`, `Brewfile.mobile`, `Brewfile.optional`에 앱 cask를 추가할 때는 `scan_apps`에 실제 `.app` 이름도 등록하세요. 검사 시점과 설치 직후에 앱 번들을 확인합니다. `font-*` 글꼴과 App Store 앱은 Bundle에서 확인합니다.
+- **환경팩** · [선택 화면](../tooling/scripts/install-plan.sh)의 `load_catalog`가 각 Brewfile을 읽습니다. 새 패키지를 추가하면 팩 분류와 `./devsetup install --defaults --dry-run`의 기본 구성을 확인하세요.
 
 ## 셸과 설정 경로
 
@@ -88,7 +130,7 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 
 Bun의 실행 폴더는 `$BUN_INSTALL/bin`이며 기본값은 `~/.bun/bin`입니다. 셸은 이 폴더를 `~/.local/bin`보다 먼저 검색합니다. 경로를 바꿨다면 `~/.zshenv`에서 `BUN_INSTALL`을 `export`한 뒤 새 터미널을 여세요.
 
-`install`과 `doctor`는 대상 홈의 `.zshenv`를 읽습니다. `packages`만 실행하면 시작 파일을 읽지 않고 현재 환경의 값을 사용합니다. `DEVSETUP_HOME`으로 다른 홈을 지정하면 현재 셸의 `BUN_INSTALL`은 전달하지 않습니다.
+홈 설정과 런타임, Git LFS를 다루거나 모바일 환경을 진단할 때는 대상 홈의 `.zshenv`를 읽습니다. 패키지만 설치하거나 검사하면 시작 파일을 읽지 않고 현재 환경의 값을 사용합니다. `DEVSETUP_HOME`으로 다른 홈을 지정하면 현재 셸의 `BUN_INSTALL`은 전달하지 않습니다.
 
 Git 설정 파일을 따로 쓴다면 대상 홈의 `.zshenv`에서 `GIT_CONFIG_GLOBAL`을 내보내세요. `install`은 홈 설정을 적용한 뒤 대상 홈의 비대화형 로그인 셸에서 LFS 필터를 확인합니다. 홈 자체가 Git 저장소라면 그 저장소의 로컬 설정은 다른 프로젝트에 적용되지 않습니다.
 

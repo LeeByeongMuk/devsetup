@@ -1,0 +1,5 @@
+# Native builds. Xcode and project-specific SDKs are set up separately.
+brew "ruby"
+brew "cocoapods"
+brew "fastlane"
+cask "android-studio"
