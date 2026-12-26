@@ -15,6 +15,7 @@ bash -n "$devsetup"
 # Each scenario states its own settings; nothing leaks in from the caller.
 real_chezmoi="${CHEZMOI_BIN:-}"
 unset BASH_ENV CHEZMOI_BIN BREW HOMEBREW_PREFIX HOMEBREW_NO_AUTO_UPDATE HOMEBREW_XDG_CONFIG_HOME DEVSETUP_HOME DEVSETUP_BREW_INSTALLER ZDOTDIR
+unset GIT_CONFIG_GLOBAL
 unset HOMEBREW_BUNDLE_BREW_SKIP HOMEBREW_BUNDLE_CASK_SKIP HOMEBREW_BUNDLE_MAS_SKIP BUN_INSTALL VSCODE_IPC_HOOK_CLI
 for inherited in ${!MISE_@} ${!XDG_@}; do unset "$inherited"; done
 export HOME="$TEST_ROOT/caller-home"
@@ -1799,6 +1800,58 @@ HOME="$install_home" GIT_CONFIG_GLOBAL="$install_home/readonly-override.gitconfi
 [[ ! -e "$install_home/readonly.gitconfig" ]] || fail 'install also wrote the read-only login path'
 if target_git config --global --get filter.lfs.process >/dev/null; then fail 'install changed the default despite a read-only login setting'; fi
 rm "$install_home/.zlogin"
+
+echo 'scenario: a failed login check cannot select a batch config or turn an inherited setting into an override'
+cat > "$install_home/.zprofile.local" <<'ZSH'
+if [[ ! -e "$HOME/mise-installed" ]]; then
+  if [[ -o interactive ]]; then
+    touch "$HOME/probe-ran"
+    exit "$(<"$HOME/probe-status")"
+  fi
+  if [[ -z "${MISE_OFFLINE-}" ]]; then export GIT_CONFIG_GLOBAL="$HOME/batch.gitconfig"; fi
+fi
+ZSH
+for setting in unset inherited; do
+  rm -f "$install_home/mise-installed" "$install_home/lfs-installed" "$install_home/probe-ran"
+  # A profile can exit successfully without ever returning its setting.
+  if [[ "$setting" == unset ]]; then echo 0; else echo 71; fi > "$install_home/probe-status"
+  if (
+    unset GIT_CONFIG_GLOBAL
+    if [[ "$setting" == inherited ]]; then export GIT_CONFIG_GLOBAL="$install_home/inherited.gitconfig"; fi
+    HOME="$install_home" in_install_home install --cli-only
+  ) </dev/null > "$TEST_ROOT/install.out" 2>&1; then
+    fail "install guessed a Git setting after an incomplete login check ($setting)"
+  fi
+  [[ -e "$install_home/probe-ran" ]] || fail 'install never checked the interactive profile'
+  grep -Fq 'could not verify GIT_CONFIG_GLOBAL' "$TEST_ROOT/install.out" || fail 'install did not explain the failed login check'
+  [[ ! -e "$install_home/lfs-installed" && ! -e "$install_home/batch.gitconfig" && ! -e "$install_home/inherited.gitconfig" ]] ||
+    fail 'install tried to configure LFS with an unverified path'
+  [[ -e "$install_home/mise-installed" ]] || fail 'a failed Git check held back runtime installation'
+  grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'a failed Git check held back doctor'
+done
+rm "$install_home/.zprofile.local"
+
+echo 'scenario: login background jobs can outlive LFS setup, runtime checks and doctor'
+cat > "$install_home/.zprofile.local" <<'ZSH'
+if [[ ! -e "$HOME/job-timeout" ]]; then
+  setopt NO_BG_NICE
+  (
+    repeat 150; do
+      [[ -d "$HOME" && ! -e "$HOME/release-jobs" ]] || exit 0
+      sleep 0.05
+    done
+    touch "$HOME/job-timeout"
+  ) &!
+  touch "$HOME/job-started"
+fi
+ZSH
+HOME="$install_home" in_install_home install --cli-only </dev/null > "$TEST_ROOT/install.out" 2>&1 ||
+  fail 'a background job broke the login checks'
+touch "$install_home/release-jobs"
+[[ -e "$install_home/job-started" && ! -e "$install_home/job-timeout" ]] || fail 'install waited for a login background job'
+[[ "$(target_git config --global --get filter.lfs.process)" == synthetic ]] || fail 'install missed the shared LFS filter'
+target_git config --global --unset filter.lfs.process
+rm "$install_home/.zprofile.local"
 
 echo 'scenario: a blocked login probe times out before Git configuration with or without a terminal'
 cat > "$install_home/.zshrc.local" <<'ZSH'

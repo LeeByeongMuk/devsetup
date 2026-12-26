@@ -320,8 +320,8 @@ keep_tools() {
     bun="$home/.bun"
     if [[ "$home" -ef "$HOME" ]]; then bun="${BUN_INSTALL:-$bun}"; fi
   else
-    bun="$(run_in_target_home -i PATH="$CLEAN_PATH" /bin/zsh -c \
-      'builtin print -r -- "${BUN_INSTALL:-$HOME/.bun}" >&3' 3>&1 >/dev/null </dev/null)" || fail 'could not resolve BUN_INSTALL'
+    bun="$(capture_target_output --fd3 -i PATH="$CLEAN_PATH" /bin/zsh -c \
+      'builtin print -r -- "${BUN_INSTALL:-$HOME/.bun}" >&3' </dev/null)" || fail 'could not resolve BUN_INSTALL'
     [[ -n "$bun" ]] || fail 'could not resolve BUN_INSTALL; check .zshenv'
   fi
   while read -r kind name tool <&3; do
@@ -422,7 +422,7 @@ setup_chezmoi() {
   # A read in .zshenv must not consume answers meant for apply.
   # A startup file that ends the shell must not end this command silently.
   mise_bin="$(find_tool mise || true)"
-  mise_layout="$(run_in_target_home /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout "$mise_bin" </dev/null)" || mise_layout=''
+  mise_layout="$(capture_target_output /bin/zsh "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --layout "$mise_bin" </dev/null)" || mise_layout=''
   mise_layout="${mise_layout##*$'\n'}"
   [[ "$mise_layout" == default || "$mise_layout" == custom ]] ||
     fail 'could not resolve the mise configuration for the target home; check its .zshenv'
@@ -1006,12 +1006,28 @@ run_in_target_home() (
   env "${environment[@]}" "$@"
 )
 
+# A startup file can leave a background job holding a command substitution
+# pipe open. Read the result once the shell exits, without waiting for EOF
+# from its descendants. Probes using fd 3 discard unrelated startup output.
+capture_target_output() (
+  local result
+  result="$(mktemp "${TMPDIR:-/tmp}/devsetup-probe.XXXXXX")" || return 1
+  trap 'rm -f -- "$result"' EXIT
+  if [[ "$1" == --fd3 ]]; then
+    shift
+    run_in_target_home "$@" 3>"$result" >/dev/null || return $?
+  else
+    run_in_target_home "$@" >"$result" || return $?
+  fi
+  cat -- "$result"
+)
+
 mise_paths_differ() {
   local plain login
   local -a probe=(-i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 /bin/zsh)
   local -a script=("$REPO_ROOT/tooling/scripts/install-runtimes.zsh" --config-path "$(find_tool mise || true)")
-  plain="$(run_in_target_home "${probe[@]}" "${script[@]}" </dev/null)" || return 1
-  login="$(run_in_target_home "${probe[@]}" -l "${script[@]}" </dev/null)" || return 1
+  plain="$(capture_target_output "${probe[@]}" "${script[@]}" </dev/null)" || return 1
+  login="$(capture_target_output "${probe[@]}" -l "${script[@]}" </dev/null)" || return 1
   plain="${plain##*$'\n'}"
   login="${login##*$'\n'}"
   [[ "$plain" == config=* && "$login" == config=* && "$plain" != "$login" ]]
@@ -1068,8 +1084,7 @@ cmd_doctor() {
       -lc) label="non-interactive login shell" ;;
     esac
     # Keep startup output out of the report, even if it ends mid-line.
-    # Only connect stdout to the capture pipe after startup has finished.
-    if ! output="$(run_in_target_home -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 \
+    if ! output="$(capture_target_output --fd3 -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 \
         DEVSETUP_TOOLS="${cli[*]}" zsh "$mode" '
       builtin cd -q -- "$HOME" || exit 1
       exec >&3 3>&-
@@ -1227,7 +1242,7 @@ cmd_doctor() {
             print -r -- "runnable=$tool=$bin"
           fi
         done
-      fi' 3>&1 >/dev/null 2>"$errors")"; then
+      fi' 2>"$errors")"; then
       bad "$label did not start"
       continue
     fi
@@ -1310,12 +1325,13 @@ run_git_login() {
       if [[ -n "${!name+x}" ]]; then settings+=("$name=${!name}"); fi
     done
   fi
-  run_in_target_home "${settings[@]}" "$@"
+  capture_target_output --fd3 "${settings[@]}" "$@" </dev/null
 }
 
 # After the terminal descriptors, an optional path restricts matches to the inherited setting.
+# Return 1 only for a verified mismatch, 3 for an incomplete probe and 124 for a timeout.
 git_config_from_login() (
-  local exported mode result
+  local exported mode
   # Match terminal descriptors without connecting the probe to the caller.
   # Keep the profile in its own process group so a timeout can stop it.
   local -a login=(/usr/bin/perl -MPOSIX -e '
@@ -1346,26 +1362,23 @@ git_config_from_login() (
   if [[ -n "$1" ]]; then login=(/usr/bin/script -q /dev/null "${login[@]}"); fi
   shift
   unset GIT_CONFIG_GLOBAL
-  # A background job started by a profile can keep a capture pipe open.
-  result="$(mktemp "${TMPDIR:-/tmp}/devsetup-git.XXXXXX")" || return 1
-  trap 'rm -f "$result"' EXIT
   # Replay the original HOME spelling (including symlinks) for the comparison.
   # A terminal may export a different path from a non-interactive login.
   for mode in -lc -lic; do
-    run_git_login HOME="$HOME" PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" \
+    exported="$(run_git_login HOME="$HOME" PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH" \
         MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 "${login[@]}" "$mode" '
       if [[ -n "${GIT_CONFIG_GLOBAL+x}" && "${(t)GIT_CONFIG_GLOBAL}" == *-export* ]]; then
         builtin print -rn -- "$GIT_CONFIG_GLOBAL/" >&3
       else
         builtin print -rn -- unset >&3
       fi
-    ' 3>"$result" >/dev/null 2>&1 </dev/null || {
+    ' 2>/dev/null)" || {
       [[ $? != 124 ]] || return 124
-      continue
+      return 3
     }
-    exported="$(<"$result")"
-    # An unset login still gets an interactive check. Paths always end in /.
-    [[ "$exported" == */ || ( "$mode" == -lic && "$exported" == unset ) ]] || continue
+    # Even a successful startup can exit before printing a result.
+    [[ "$exported" == */ || "$exported" == unset ]] || return 3
+    [[ "$exported" != unset || "$mode" == -lic ]] || continue
     [[ $# == 0 || "$exported" == "$1/" ]] || continue
     printf '%s' "$exported"
     return 0
@@ -1380,10 +1393,7 @@ setup_git_lfs() (
   # A new .zshrc.local may select a file even when the caller had no setting.
   if [[ "$destination" -ef "$HOME" && -z "$selected" ]]; then
     unset GIT_CONFIG_GLOBAL
-    selected="$(git_config_from_login "$2")" || {
-      [[ $? != 124 ]] || return 124
-      selected=''
-    }
+    selected="$(git_config_from_login "$2")" || return $?
   fi
   local ready git_path="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:$CLEAN_PATH"
   ready="$(run_git_login PATH="$git_path" /bin/zsh -lc '
@@ -1444,13 +1454,13 @@ setup_git_lfs() (
       GIT_DIR=/dev/null has_shared_filter || exit 1
     fi
     builtin print -r -- ready >&3
-  ' devsetup "$git_path" "$selected" 3>&1 >/dev/null </dev/null)" || return 1
+  ' devsetup "$git_path" "$selected")" || return 1
   [[ "$ready" != conditional ]] || return 2
   [[ "$ready" == ready ]]
 )
 
 cmd_install() {
-  local mise kept_paths='' failed=0 git_config_override='' terminal='' fd
+  local mise kept_paths='' failed=0 git_config_override='' git_status=0 terminal='' fd
   local profile_timeout='login profile timed out while checking GIT_CONFIG_GLOBAL; disable blocking startup commands and retry'
   step_failed() { echo "error: $*" >&2; failed=1; }
   setup_paths
@@ -1469,14 +1479,19 @@ cmd_install() {
     git_config_override="$GIT_CONFIG_GLOBAL/"
     for probe in "${probes[@]}"; do
       git_config_from_login "$probe" "$GIT_CONFIG_GLOBAL" >/dev/null || {
-        [[ $? != 124 ]] || fail "$profile_timeout"
+        case $? in
+          124) fail "$profile_timeout" ;;
+          1) ;;  # Only a confirmed mismatch can justify a direct override.
+          *) git_status=3 ;;
+        esac
         continue
       }
+      git_status=0
       terminal="$probe"
       git_config_override=''
       break
     done
-    if [[ -n "$git_config_override" ]]; then
+    if [[ "$git_status" == 0 && -n "$git_config_override" ]]; then
       # This may be an explicit override or a value from an earlier apply.
       echo 'Note: Passing through GIT_CONFIG_GLOBAL from this shell. If you already ran apply, rerun install from a fresh terminal to check Git LFS with the new profile.' >&2
     fi
@@ -1486,13 +1501,16 @@ cmd_install() {
   release_home_lock
   # Configure LFS filters without touching this checkout's hooks or Git identity.
   # Existing filters are the user's choice, for example with --skip-smudge.
-  setup_git_lfs "$git_config_override" "$terminal" || {
-    case $? in
-      124) fail "$profile_timeout" ;;
-      2) step_failed "Git LFS filters depend on Git includeIf; review the rule before setting shared filters" ;;
-      *) step_failed "Git LFS was not set up; run git lfs install --skip-repo" ;;
-    esac
-  }
+  if [[ "$git_status" == 0 ]]; then
+    setup_git_lfs "$git_config_override" "$terminal" || git_status=$?
+  fi
+  case "$git_status" in
+    0) ;;
+    124) fail "$profile_timeout" ;;
+    3) step_failed "could not verify GIT_CONFIG_GLOBAL. Skipped Git LFS setup. Check login startup files and retry." ;;
+    2) step_failed "Git LFS filters depend on Git includeIf; review the rule before setting shared filters" ;;
+    *) step_failed "Git LFS was not set up; run git lfs install --skip-repo" ;;
+  esac
   mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
   note_login_mise_path
   # The steps below do not need each other, and doctor names what is missing.
