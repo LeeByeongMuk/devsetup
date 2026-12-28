@@ -573,7 +573,7 @@ run_home() {
 }
 keybindings='Library/Application Support/Code/User/keybindings.json'
 settings="${keybindings%/*}/settings.json"
-managed=(".config/ghostty/themes/Herdr Paper" ".config/ghostty/themes/Herdr Graphite" .zprofile .zshrc .config/ghostty/config.ghostty .config/mise/config.toml .config/git/ignore "$keybindings" "$settings")
+managed=(".config/ghostty/themes/Herdr Paper" ".config/ghostty/themes/Herdr Graphite" .zprofile .zshrc .config/devsetup/mobile.zsh .config/ghostty/config.ghostty .config/mise/config.toml .config/git/ignore "$keybindings" "$settings")
 
 echo 'scenario: a permissive umask cannot expose writable startup files'
 for mask in 000 077; do
@@ -1625,6 +1625,16 @@ if has_apps_file || grep -q 'required apps and extensions' "$TEST_ROOT/install.o
   fail '--cli-only included the apps group'
 fi
 grep -Fqx 'All doctor checks passed.' "$TEST_ROOT/install.out" || fail 'CLI-only install did not complete doctor'
+
+echo 'scenario: confirming the interactive defaults checks the full base, apps, runtimes and home'
+: > "$DEVSETUP_TEST_ARGS"
+printf '\ny\n' | in_install_home install --interactive > "$TEST_ROOT/install.out" 2>&1 ||
+  fail 'install failed with the default selection'
+has_apps_file || fail 'interactive defaults skipped the apps group'
+if grep -Eq '/Brewfile\.(mobile|optional)$' "$DEVSETUP_TEST_ARGS"; then fail 'interactive defaults included an extra group'; fi
+for check in 'base packages are installed' 'required apps and extensions are installed' 'login shell runs the mise-managed java' 'home files match this repository'; do
+  grep -Fqx "ok: $check" "$TEST_ROOT/install.out" || fail "interactive defaults missed $check"
+done
 
 echo 'scenario: install and doctor honor BUN_INSTALL from the target home'
 mkdir -p "$install_home/custom bun/bin"

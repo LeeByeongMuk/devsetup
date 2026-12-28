@@ -24,6 +24,10 @@ if (( ${+commands[mise]} )); then
   eval "$(mise activate zsh --shims)"
 fi
 
+if [[ -r ~/.config/devsetup/mobile.zsh ]]; then
+  source ~/.config/devsetup/mobile.zsh
+fi
+
 if [[ -r ~/.zprofile.local ]]; then
   source ~/.zprofile.local
 fi

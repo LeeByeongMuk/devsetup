@@ -1,4 +1,4 @@
-# Required apps. ./devsetup install includes this file.
+# Apps, editors and extensions selected by default in ./devsetup install.
 cask "slack"
 cask "google-chrome"
 cask "chatgpt"

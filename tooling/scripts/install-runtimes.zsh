@@ -104,4 +104,4 @@ seed_mise_config() {
 }
 
 seed_mise_config "$1" "$2"
-exec "$1" install
+exec "$1" install "${@:3}"

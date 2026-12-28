@@ -12,16 +12,18 @@ bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
 required=(
   README.md docs/manual-setup.md docs/TODO.md LICENSE .github/workflows/check.yml
-  Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps Brewfile.optional devsetup
+  Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps Brewfile.mobile Brewfile.optional devsetup
   home/.chezmoiignore home/dot_zprofile home/dot_zshrc
   home/dot_config/ghostty/config.ghostty
   "home/dot_config/ghostty/themes/Herdr Paper"
   "home/dot_config/ghostty/themes/Herdr Graphite"
   tooling/scripts/macos.swift
-  home/dot_config/mise/config.toml
+  home/dot_config/mise/config.toml home/dot_config/devsetup/mobile.zsh
   home/dot_config/private_git/private_ignore
-  tooling/scripts/install-runtimes.zsh tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
+  tooling/scripts/install-runtimes.zsh tooling/scripts/doctor-mobile.zsh tooling/scripts/install-plan.sh
+  tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
   tooling/tests/devsetup_test.sh tooling/tests/shell_test.sh
+  tooling/tests/mobile_test.sh tooling/tests/selection_test.sh
   tooling/tests/mise_test.sh tooling/tests/sensitive_test.sh
   "home/private_Library/private_Application Support/private_Code/User/keybindings.json"
   "home/private_Library/private_Application Support/private_Code/User/settings.json"
@@ -43,7 +45,7 @@ for script in "$REPO_ROOT/devsetup" "$REPO_ROOT"/tooling/scripts/*.sh "$REPO_ROO
   bash -n "$script" || { bad "shell syntax failed: ${script#"$REPO_ROOT/"}"; syntax=1; }
 done
 if command -v zsh >/dev/null 2>&1; then
-  for script in "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$REPO_ROOT/home/dot_zprofile" "$REPO_ROOT/home/dot_zshrc"; do
+  for script in "$REPO_ROOT"/tooling/scripts/*.zsh "$REPO_ROOT/home/dot_config/devsetup/mobile.zsh" "$REPO_ROOT/home/dot_zprofile" "$REPO_ROOT/home/dot_zshrc"; do
     zsh -n "$script" || { bad "zsh syntax failed: ${script#"$REPO_ROOT/"}"; syntax=1; }
   done
 fi
@@ -81,7 +83,7 @@ if LC_ALL=C awk '
   FILENAME ~ /\/Brewfile\.optional$/ && /^mas "[[:alnum:]][[:alnum:] ._-]*", id: [1-9][0-9]*$/ { record("mas " $NF); next }
   { reject("invalid") }
   END { if (failed) exit 1 }
-' "$REPO_ROOT/Brewfile" "$REPO_ROOT/Brewfile.apps" "$REPO_ROOT/Brewfile.optional" >&2; then
+' "$REPO_ROOT/Brewfile" "$REPO_ROOT/Brewfile.apps" "$REPO_ROOT/Brewfile.mobile" "$REPO_ROOT/Brewfile.optional" >&2; then
   ok "Brewfile entries"
 else
   bad "check Brewfile entries for duplicates and literal package names, extension IDs or optional App Store IDs"

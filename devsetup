@@ -10,6 +10,12 @@ REPO_ROOT="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && /bin/pwd -P)"
 HOMEBREW_INSTALL_URL='https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh'
 CLEAN_PATH='/usr/bin:/bin:/usr/sbin:/sbin'
 VSCODE_DIR='Library/Application Support/Code/User'
+plan_dir=''
+home_source="$REPO_ROOT"
+use_home=1
+use_shell=1
+use_lfs=1
+runtime_tools='node pnpm java'
 
 fail() { echo "error: $*" >&2; exit 1; }
 
@@ -17,15 +23,24 @@ usage() {
   cat <<'USAGE'
 Usage: ./devsetup COMMAND
 
-  install [--cli-only]      Set up tools, apps, home files and runtimes, then run doctor
+  install [MODE] [--dry-run]  Choose environment packs and individual items, then run doctor
+    --list                    Show packs, default selections and item names for --only
+    --interactive             Show the chooser even with redirected input
+    --defaults                Use the standard selection without the chooser
+    --cli-only                Use the standard CLI, home files and runtimes
+    --only ITEMS              Select comma-separated packs or items, e.g. @mobile,git
+    --dry-run                 Show the selection without installing or changing anything
 
 First run
-  ./devsetup bootstrap           Prepare Homebrew
-  ./devsetup packages install    Install base tools from Brewfile
-  ./devsetup diff                Preview home file changes
-  ./devsetup install             Install required apps, apply settings and install runtimes
+  ./devsetup install --dry-run   Preview the selection, even before Homebrew is installed
+  ./devsetup install             Choose packs and confirm to start setup, including Homebrew
+
+  Enter a pack number to toggle it or d NUMBER to choose individual items.
+  For example, d 10 opens mobile tools. Enter reviews the list, y installs.
+  To add just a few items, clear the defaults with n first.
 
   Runtime versions: home/dot_config/mise/config.toml
+  Native builds: ./devsetup packages install mobile, then ./devsetup doctor --mobile
   Optional apps: ./devsetup packages install optional (sign in to the App Store first)
   Separate downloads: Xcode and egasu (see docs/manual-setup.md)
 
@@ -42,11 +57,14 @@ Home files
   restore [BACKUP]          Put the files of a backup back (default: the latest)
 
 Checks
-  doctor [--cli-only]       Check packages, shell paths, mise runtimes and home files
+  doctor [--cli-only | --only ITEMS]  Check defaults or the selected items
+  doctor --mobile [ios|android]  Check local Expo builds for one platform or both
   macos check               Compare appearance, Dock, Finder and keyboard inputs
   macos apply               Apply those preferences to the current macOS user
 
-GROUP is base (Brewfile, default), apps (Brewfile.apps) or optional (Brewfile.optional).
+GROUP is base (Brewfile, default), apps, mobile or optional (Brewfile.GROUP).
+Without a terminal, install uses --defaults and leaves stdin for home conflicts.
+--only skips the chooser and confirmation. Append --dry-run to preview it.
 --cli-only skips Brewfile.apps. Home files and runtimes are still managed.
 Existing apps stay in place. For tools found in Bun's bin, ~/.local/bin or
 ~/.kimi-code/bin, install asks on a terminal before adding the Homebrew package
@@ -112,11 +130,18 @@ cmd_bootstrap() {
 
 brewfile_for() {
   case "$1" in
-    base) printf '%s\n' "$REPO_ROOT/Brewfile" ;;
-    apps) printf '%s\n' "$REPO_ROOT/Brewfile.apps" ;;
-    optional) printf '%s\n' "$REPO_ROOT/Brewfile.optional" ;;
-    *) fail "unknown package group: $1 (use base, apps or optional)" ;;
+    base) printf '%s\n' "${plan_dir:-$REPO_ROOT}/Brewfile" ;;
+    apps|mobile|optional) printf '%s\n' "${plan_dir:-$REPO_ROOT}/Brewfile.$1" ;;
+    *) fail "unknown package group: $1 (use base, apps, mobile or optional)" ;;
   esac
+}
+
+group_enabled() {
+  if [[ -n "$plan_dir" ]]; then
+    [[ -s "$(brewfile_for "$1")" ]]
+  else
+    [[ "$1" == base || ( "$1" == apps && "$cli_only" == 0 ) ]]
+  fi
 }
 
 # Mirror bin/brew's read -r whitespace rules without evaluating brew.env.
@@ -226,6 +251,7 @@ scan_apps() {
       jetbrains-toolbox) keep_app "$token" "JetBrains Toolbox" ;;
       webstorm) keep_app "$token" WebStorm ;;
       visual-studio-code) editor=1 ;;
+      android-studio) keep_app "$token" "Android Studio" ;;
       ghostty) keep_app "$token" Ghostty ;;
       github) keep_app "$token" "GitHub Desktop" ;;
       rectangle) keep_app "$token" Rectangle ;;
@@ -268,11 +294,13 @@ manage_extensions() {
 # Bundle can query another editor before installing the VS Code cask. Give it
 # only the packages, then use the verified launcher even on a first install.
 manage_apps() (
-  local scratch packages="$brewfile" result=0
+  local packages="$brewfile" result=0
   if grep -q '^[[:space:]]*vscode[[:space:]]' "$brewfile"; then
-    scratch="$(mktemp -d "${TMPDIR:-/tmp}/devsetup-apps.XXXXXX")" || exit 1
-    trap 'rm -f "$scratch/Brewfile.apps"; rmdir "$scratch"' EXIT
-    packages="$scratch/Brewfile.apps"
+    # Bash 3.2 can drop locals before EXIT inside a command substitution.
+    # Keep the path scoped to this subshell so doctor also cleans up on error.
+    apps_scratch="$(mktemp -d "${TMPDIR:-/tmp}/devsetup-apps.XXXXXX")" || exit 1
+    trap 'rm -f "$apps_scratch/Brewfile.apps"; rmdir "$apps_scratch"' EXIT
+    packages="$apps_scratch/Brewfile.apps"
     sed '/^[[:space:]]*vscode[[:space:]]/d' "$brewfile" > "$packages" || exit 1
   fi
   "$brew" "${bundle[@]}" --file="$packages" || result=$?
@@ -295,13 +323,14 @@ cli_tools() {
     case "$kind" in
       'brew ') ;;
       # Casks in the other Brewfiles are apps.
-      'cask ') [[ "$1" == "$REPO_ROOT/Brewfile" ]] || continue ;;
+      'cask ') [[ "${1##*/}" == Brewfile ]] || continue ;;
       *) continue ;;
     esac
     case "$name" in
       ripgrep) tool=rg ;;
       neovim) tool=nvim ;;
       eas-cli) tool=eas ;;
+      cocoapods) tool=pod ;;
       kimi-code) tool=kimi ;;
       claude-code) tool=claude ;;
       *) tool="$name" ;;
@@ -316,7 +345,7 @@ keep_tools() {
   local home="${DEVSETUP_HOME:-$HOME}" kind name tool store path display first answer bun
   # Package-only commands never run startup files. Install and doctor already
   # use the target's .zshenv, which may override the caller's Bun location.
-  if [[ "$command_name" == packages ]]; then
+  if [[ "$command_name" == packages || ( "$use_home" == 0 && "$use_lfs" == 0 && -z "$mobile_target" ) ]]; then
     bun="$home/.bun"
     if [[ "$home" -ef "$HOME" ]]; then bun="${BUN_INSTALL:-$bun}"; fi
   else
@@ -364,7 +393,7 @@ cmd_packages() {
   local -a bundle=(bundle "$action" --no-upgrade)
   case "$action" in
     check|install) ;;
-    *) fail "usage: ./devsetup packages check|install [base|apps|optional]" ;;
+    *) fail "usage: ./devsetup packages check|install [base|apps|mobile|optional]" ;;
   esac
   brewfile="$(brewfile_for "$group")"
   brew="$(find_tool brew "${BREW:-}")" || fail "Homebrew is not installed; run ./devsetup bootstrap"
@@ -380,7 +409,7 @@ cmd_packages() {
   if [[ "$group" != base && "$apps_dir" != /* ]]; then fail 'DEVSETUP_APPS_DIR must be absolute'; fi
   if [[ "$group" != apps ]]; then keep_tools; fi
   if [[ "$group" != base ]]; then scan_apps; fi
-  if [[ "$group" == optional && ! -d "$apps_dir/egasu.app" && ! -d "$HOME/Applications/egasu.app" ]]; then
+  if [[ "$group" == optional && -z "$plan_dir" && ! -d "$apps_dir/egasu.app" && ! -d "$HOME/Applications/egasu.app" ]]; then
     echo "Manual install: egasu (DMG) — https://github.com/kimchanhyung98/egasu/releases/latest" >&2
   fi
   guard_bundle_env "$prefix"
@@ -428,7 +457,7 @@ setup_chezmoi() {
     fail 'could not resolve the mise configuration for the target home; check its .zshenv'
   ( umask 077; mkdir -p "$state_root/chezmoi" )
   chezmoi_args=(
-    --source "$REPO_ROOT" --destination "$destination" --config /dev/null --config-format toml
+    --source "$home_source" --destination "$destination" --config /dev/null --config-format toml
     --persistent-state "$state_root/chezmoi/state.boltdb" --cache "$state_root/chezmoi/cache"
     --working-tree "$REPO_ROOT" --mode file --no-pager --no-tty --use-builtin-diff --less-interactive
   )
@@ -652,7 +681,7 @@ seed_vscode_file() {
     temp="$(mktemp -d .devsetup-vscode.XXXXXX)" || exit 1
     temp_id="$(stat -f '%d:%i' "$temp")" || exit 1
     trap 'discard_from_dir "$temp/seed" "$temp_id" && rmdir "$temp"' EXIT
-    cp "$REPO_ROOT/home/private_Library/private_Application Support/private_Code/User/$name" "$temp/seed" || exit 1
+    cp "$home_source/home/private_Library/private_Application Support/private_Code/User/$name" "$temp/seed" || exit 1
     check_parents "$destination" "$path"
     [[ . -ef "$parent" && "$(stat -f '%d:%i' "$temp")" == "$temp_id" ]] || fail "VS Code settings directory changed during apply: $parent"
     if /bin/link "$temp/seed" "$name" 2>/dev/null; then
@@ -739,6 +768,7 @@ cmd_apply() {
   run_chezmoi apply || result=$?
   for name in keybindings.json settings.json; do
     [[ "$result" -eq 0 && "$interrupted" -eq 0 ]] || break
+    [[ -f "$home_source/home/private_Library/private_Application Support/private_Code/User/$name" ]] || continue
     seed_vscode_file "$name" || result=$?
   done
   finish_backup
@@ -978,6 +1008,11 @@ run_in_target_home() (
     if [[ "$destination" -ef "$HOME" ]]; then
       if [[ -n "${ZDOTDIR+x}" ]]; then environment+=("ZDOTDIR=$ZDOTDIR"); fi
       if [[ -n "${BUN_INSTALL:-}" ]]; then environment+=("BUN_INSTALL=$BUN_INSTALL"); fi
+      if [[ -n "$mobile_target" ]]; then
+        for name in DEVELOPER_DIR JAVA_HOME ANDROID_HOME ANDROID_SDK_ROOT; do
+          [[ -z "${!name+x}" ]] || environment+=("$name=${!name}")
+        done
+      fi
       # Keep the same config search paths when starting with a fresh PATH.
       for name in ${!XDG_@} ${!MISE_@} ${!GIT_CONFIG_GLOBAL@}; do
         case "$name" in
@@ -1050,22 +1085,63 @@ note_login_mise_path() (
   echo 'Note: login shells select a different mise configuration than other shells. Export the mise and XDG config paths in ~/.zshenv, then check mise config ls.' >&2
 )
 
+mobile_next_steps() {
+  local target=''
+  if [[ -z "$plan_dir" ]] || selected_item cocoapods; then
+    echo 'iOS · Xcode를 설치하고 Settings → Locations에서 Command Line Tools를 선택하세요.'
+    target=ios
+  fi
+  if [[ -z "$plan_dir" ]] || selected_item android-studio; then
+    echo 'Android · Android Studio의 SDK Manager에서 SDK와 NDK를 준비하세요.'
+    if [[ -n "$target" ]]; then target=both; else target=android; fi
+  fi
+  if [[ -z "$plan_dir" ]] || ! selected_item shell; then
+    echo '셸 경로 설정이 필요한 경우 · ./devsetup install --only shell'
+  fi
+  case "$target" in
+    both) echo '로컬 빌드 환경 확인 · ./devsetup doctor --mobile (docs/manual-setup.md)' ;;
+    ios|android) echo "로컬 빌드 환경 확인 · ./devsetup doctor --mobile $target (docs/manual-setup.md)" ;;
+    *) echo '프로젝트별 Ruby와 Bundler 설정 · docs/manual-setup.md' ;;
+  esac
+}
+
+doctor_mobile() {
+  local output line
+  if ! output="$(capture_target_output --fd3 -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 \
+      /bin/zsh -li "$REPO_ROOT/tooling/scripts/doctor-mobile.zsh" "$mobile_target" </dev/null 2>/dev/null)" ||
+      [[ "${output##*$'\n'}" != mobile-check-complete ]]; then
+    bad "could not check the mobile environment in the target login shell"
+    return
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      'ok: '*) ok "${line#ok: }" ;;
+      'error: '*) bad "${line#error: }" ;;
+    esac
+  done <<< "$output"
+}
+
 cmd_doctor() {
   setup_paths
-  if [[ "$command_name" == doctor ]]; then note_login_mise_path; fi
-  local kept_paths="${1:-}" line
-  local failures=0 mode label tool output errors local_bin_count i bin found missing
-  local -a runtimes=(node pnpm java javac) login_bins=() cli=(brew)
+  if [[ "$command_name" == doctor && -n "$runtime_tools" ]]; then note_login_mise_path; fi
+  local kept_paths="${1:-}" failures=0 label group output
   ok() { echo "ok: $*"; }
   bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
   if find_tool brew "${BREW:-}" >/dev/null; then
-    local group
-    for group in base apps; do
-      if [[ "$group" == apps && "$cli_only" == 1 ]]; then continue; fi
-      if [[ "$group" == base ]]; then label="base packages"; else label="required apps and extensions"; fi
-      if ( cmd_packages check "$group" ) >/dev/null 2>&1; then
+    for group in base apps mobile optional; do
+      group_enabled "$group" || continue
+      case "$group" in
+        base) label='base packages' ;;
+        apps) label='required apps and extensions' ;;
+        mobile) label='mobile packages' ;;
+        optional) label='optional packages' ;;
+      esac
+      if output="$(cmd_packages check "$group" 2>&1)"; then
         ok "$label are installed"
+      elif [[ -n "$plan_dir" ]]; then
+        [[ -z "$output" ]] || printf '%s\n' "$output" >&2
+        bad "could not verify selected $group packages"
       else
         bad "$label are missing; run ./devsetup packages check $group"
       fi
@@ -1074,10 +1150,35 @@ cmd_doctor() {
     bad "Homebrew is not installed; run ./devsetup bootstrap"
   fi
 
-  while read -r _ _ tool; do cli+=("$tool"); done < <(cli_tools "$REPO_ROOT/Brewfile")
+  if [[ "$use_shell" == 1 || -n "$runtime_tools" ]]; then doctor_shells; fi
+  if [[ "$use_home" == 1 ]]; then doctor_home; fi
+  if [[ -n "$mobile_target" ]]; then doctor_mobile; fi
+  if [[ "$failures" -gt 0 ]]; then
+    echo "$failures check(s) failed." >&2
+    return 1
+  fi
+  echo "All doctor checks passed."
+}
+
+doctor_shells() {
+  local mode label tool output errors local_bin_count i bin found missing group
+  local checks="$runtime_tools" direct_mise=''
+  local -a login_bins=() cli=(brew) modes=(-lic -ic -lc) runtimes
+  if [[ " $checks " == *' java '* ]]; then checks+=' javac'; fi
+  runtimes=($checks)
+  if [[ "$use_shell" == 0 ]]; then
+    # A runtime-only install does not own the caller's PATH or startup files.
+    direct_mise="$(find_tool mise)" || { bad "mise is not installed"; return; }
+    modes=(-lc)
+  else
+    for group in base mobile optional; do
+      group_enabled "$group" || continue
+      while read -r _ _ tool; do cli+=("$tool"); done < <(cli_tools "$(brewfile_for "$group")")
+    done
+  fi
 
   errors="$(mktemp "${TMPDIR:-/tmp}/devsetup-doctor.XXXXXX")"
-  for mode in -lic -ic -lc; do
+  for mode in "${modes[@]}"; do
     case "$mode" in
       -lic) label="login shell" ;;
       -ic) label="non-login interactive shell" ;;
@@ -1085,7 +1186,7 @@ cmd_doctor() {
     esac
     # Keep startup output out of the report, even if it ends mid-line.
     if ! output="$(capture_target_output --fd3 -i PATH="$CLEAN_PATH" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 \
-        DEVSETUP_TOOLS="${cli[*]}" zsh "$mode" '
+        DEVSETUP_TOOLS="${cli[*]}" DEVSETUP_RUNTIMES="$checks" DEVSETUP_MISE="$direct_mise" zsh "$mode" '
       builtin cd -q -- "$HOME" || exit 1
       exec >&3 3>&-
       # Check script launchers without starting clients or printing user paths.
@@ -1205,9 +1306,10 @@ cmd_doctor() {
         [[ "$dir" != "$HOME/.local/bin" ]] || (( ++local_bin ))
       done
       print -r -- "local_bin=$local_bin"
+      if [[ -n "$DEVSETUP_MISE" ]]; then mise_bin="$DEVSETUP_MISE"; fi
       if [[ -n "$mise_bin" ]]; then
         java_dir=
-        for tool in node pnpm java javac; do
+        for tool in ${(s: :)DEVSETUP_RUNTIMES}; do
           bin="$("$mise_bin" which "$tool" 2>/dev/null)" || continue
           [[ -x "$bin" ]] || continue
           flag=--version
@@ -1223,32 +1325,37 @@ cmd_doctor() {
           fi
           # Unix mise shims point at mise itself. Compare inodes to allow
           # version aliases and shims while rejecting unrelated PATH entries.
-          case "$(builtin whence -w -- "$tool")" in
-            "$tool: command"|"$tool: hashed")
-              # whence -p can fall back to PATH when an explicit hash is broken.
-              resolved="$(builtin whence -- "$tool")" || continue
-              [[ "$resolved" == */* ]] || resolved="./$resolved"
-              ;;
-            "$tool: alias")
-              # Inspect a literal absolute path only. Never expand or run alias source.
-              resolved="${aliases[$tool]-}"
-              [[ "$resolved" == /* && "$resolved" != *[^[:alnum:]_./@+:-]* ]] || continue
-              ;;
-            *) continue ;;
-          esac
+          if [[ -n "$DEVSETUP_MISE" ]]; then
+            resolved="$bin"
+          else
+            case "$(builtin whence -w -- "$tool")" in
+              "$tool: command"|"$tool: hashed")
+                # whence -p can fall back to PATH when an explicit hash is broken.
+                resolved="$(builtin whence -- "$tool")" || continue
+                [[ "$resolved" == */* ]] || resolved="./$resolved"
+                ;;
+              "$tool: alias")
+                # Inspect a literal absolute path only. Never expand or run alias source.
+                resolved="${aliases[$tool]-}"
+                [[ "$resolved" == /* && "$resolved" != *[^[:alnum:]_./@+:-]* ]] || continue
+                ;;
+              *) continue ;;
+            esac
+          fi
           if [[ -f "$resolved" && -x "$resolved" ]] &&
             [[ "$resolved" -ef "$bin" || ( "${resolved:t}" == "$tool" && "$resolved" -ef "$mise_bin" ) ]] &&
             command "$resolved" "$flag" >/dev/null 2>&1; then
             print -r -- "runnable=$tool=$bin"
           fi
         done
-      fi' 2>"$errors")"; then
+      fi' </dev/null 2>"$errors")"; then
       bad "$label did not start"
       continue
     fi
     found="$(sed -n 's/^tools=//p' <<< "$output")"
     missing=0
     for tool in "${cli[@]}"; do
+      [[ "$use_shell" == 1 ]] || break
       if [[ " $found " != *" $tool "* ]]; then
         if grep -Fxq "broken=$tool" <<< "$output"; then
           bad "$label cannot find a working interpreter for $tool"
@@ -1258,8 +1365,8 @@ cmd_doctor() {
         missing=1
       fi
     done
-    [[ "$missing" == 1 ]] || ok "$label finds Homebrew and all required CLI tools"
-    if [[ " $found " == *" mise "* ]]; then
+    [[ "$missing" == 1 || "$use_shell" == 0 ]] || ok "$label finds Homebrew and all required CLI tools"
+    if [[ -n "$checks" && ( " $found " == *" mise "* || -n "$direct_mise" ) ]]; then
       for i in "${!runtimes[@]}"; do
         tool="${runtimes[$i]}"
         bin="$(sed -n "s/^runnable=$tool=//p" <<< "$output")"
@@ -1277,18 +1384,23 @@ cmd_doctor() {
         fi
       done
     fi
-    local_bin_count="$(sed -n 's/^local_bin=//p' <<< "$output")"
-    if [[ "$local_bin_count" == 1 ]]; then
-      ok "$label has ~/.local/bin on PATH once"
-    else
-      bad "$label has ~/.local/bin on PATH ${local_bin_count:-0} times"
+    if [[ "$use_shell" == 1 ]]; then
+      local_bin_count="$(sed -n 's/^local_bin=//p' <<< "$output")"
+      if [[ "$local_bin_count" == 1 ]]; then
+        ok "$label has ~/.local/bin on PATH once"
+      else
+        bad "$label has ~/.local/bin on PATH ${local_bin_count:-0} times"
+      fi
     fi
     if [[ -s "$errors" ]]; then
       bad "$label writes errors while starting"
     fi
   done
   rm -f "$errors"
+}
 
+doctor_home() {
+  local line output
   if chezmoi="$(find_tool chezmoi "${CHEZMOI_BIN:-}")"; then
     setup_chezmoi
     if ! output="$(run_chezmoi status)"; then
@@ -1307,12 +1419,6 @@ cmd_doctor() {
   else
     bad "chezmoi is not installed; run ./devsetup packages install"
   fi
-
-  if [[ "$failures" -gt 0 ]]; then
-    echo "$failures check(s) failed." >&2
-    return 1
-  fi
-  echo "All doctor checks passed."
 }
 
 # Keep terminal identity for the current login, without passing session IDs or
@@ -1460,18 +1566,18 @@ setup_git_lfs() (
 )
 
 cmd_install() {
-  local mise kept_paths='' failed=0 git_config_override='' git_status=0 terminal='' fd
+  local mise kept_paths='' failed=0 git_config_override='' git_status=0 terminal='' fd group
   local profile_timeout='login profile timed out while checking GIT_CONFIG_GLOBAL; disable blocking startup commands and retry'
   step_failed() { echo "error: $*" >&2; failed=1; }
   setup_paths
   cmd_bootstrap  # Keep brew shellenv for apply, runtime installation and doctor.
-  ( cmd_packages install )
+  if group_enabled base; then ( cmd_packages install ); fi
   # Stop the installation on Ctrl-C, including during the login probes.
   trap 'exit 130' INT
   for fd in 0 1 2; do
     if [[ -t "$fd" ]]; then terminal+="$fd"; fi
   done
-  if [[ "$destination" -ef "$HOME" && -n "${GIT_CONFIG_GLOBAL+x}" ]]; then
+  if [[ "$use_lfs" == 1 && "$destination" -ef "$HOME" && -n "${GIT_CONFIG_GLOBAL+x}" ]]; then
     # The caller may have redirected streams after logging in at a terminal.
     local probe
     local -a probes=("$terminal")
@@ -1496,12 +1602,14 @@ cmd_install() {
       echo 'Note: Passing through GIT_CONFIG_GLOBAL from this shell. If you already ran apply, rerun install from a fresh terminal to check Git LFS with the new profile.' >&2
     fi
   fi
-  cmd_apply kept_paths
-  trap 'exit 130' INT  # apply resets its interrupt handler after writing.
-  release_home_lock
+  if [[ "$use_home" == 1 ]]; then
+    cmd_apply kept_paths
+    trap 'exit 130' INT  # apply resets its interrupt handler after writing.
+    release_home_lock
+  fi
   # Configure LFS filters without touching this checkout's hooks or Git identity.
   # Existing filters are the user's choice, for example with --skip-smudge.
-  if [[ "$git_status" == 0 ]]; then
+  if [[ "$use_lfs" == 1 && "$git_status" == 0 ]]; then
     setup_git_lfs "$git_config_override" "$terminal" || git_status=$?
   fi
   case "$git_status" in
@@ -1511,33 +1619,96 @@ cmd_install() {
     2) step_failed "Git LFS filters depend on Git includeIf; review the rule before setting shared filters" ;;
     *) step_failed "Git LFS was not set up; run git lfs install --skip-repo" ;;
   esac
-  mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
-  note_login_mise_path
-  # The steps below do not need each other, and doctor names what is missing.
-  # Read the target's login settings and select its home config even when a
-  # startup file changes directory. Leave network/proxy settings available.
-  # Stay non-interactive: ~/.zshrc may hand a terminal to another program.
-  run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 \
-    zsh -l "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise" "$REPO_ROOT/home/dot_config/mise/config.toml" ||
-    step_failed "some runtimes were not installed; if mise is outdated, run brew update && brew upgrade mise"
-  # Apply has already seeded new profiles before VS Code installs extensions.
-  if [[ "$cli_only" == 0 ]]; then
-    ( cmd_packages install apps ) || step_failed "some apps, fonts or extensions were not installed"
+  if [[ -n "$runtime_tools" ]]; then
+    mise="$(find_tool mise)" || fail "mise was not found after installing base packages"
+    note_login_mise_path
+    # Read the target login settings without entering an interactive shell.
+    # A custom plan must not install other tools from an existing mise config.
+    local requested_tools=''
+    if [[ -n "$plan_dir" ]]; then requested_tools="$runtime_tools"; fi
+    run_in_target_home PATH="$(dirname "$mise"):$CLEAN_PATH" MISE_AUTO_INSTALL=0 \
+      zsh -l "$REPO_ROOT/tooling/scripts/install-runtimes.zsh" "$mise" "$home_source/home/dot_config/mise/config.toml" $requested_tools ||
+      step_failed "some runtimes were not installed; if mise is outdated, run brew update && brew upgrade mise"
   fi
+  # Apply has already seeded new profiles before VS Code installs extensions.
+  for group in apps mobile optional; do
+    group_enabled "$group" || continue
+    ( cmd_packages install "$group" ) || step_failed "some $group packages were not installed"
+  done
+  if group_enabled mobile; then mobile_next_steps; fi
   cmd_doctor "$kept_paths"
   [[ "$failed" == 0 ]] || fail "install could not finish every step; see the errors above"
 }
 
+configure_run() {
+  local mode= only= interactive=0 dry_run=0
+  while (( $# )); do
+    case "$1" in
+      --dry-run)
+        [[ "$command_name" == install && "$dry_run" == 0 ]] || fail "unexpected option: $1"
+        dry_run=1 ;;
+      --cli-only|--interactive|--defaults|--only|--mobile|--list)
+        [[ -z "$mode" ]] || fail "choose one mode for $command_name"
+        mode="$1"
+        case "$mode" in
+          --only) [[ $# -ge 2 ]] || fail '--only requires a selection'; shift; only="$1" ;;
+          --cli-only) cli_only=1 ;;
+          --mobile)
+            [[ "$command_name" == doctor ]] || fail 'use ./devsetup packages install mobile or install --only @mobile'
+            mobile_target=both
+            only=@mobile
+            if (( $# > 1 )); then
+              shift
+              mobile_target="$1"
+              case "$mobile_target" in
+                ios) only=ruby,cocoapods,fastlane ;;
+                android) only=android-studio ;;
+                *) fail 'usage: ./devsetup doctor --mobile [ios|android]' ;;
+              esac
+            fi ;;
+          *) [[ "$command_name" == install ]] || fail "unexpected option: $1" ;;
+        esac ;;
+      *) fail "unexpected option for $command_name: $1" ;;
+    esac
+    shift
+  done
+  if [[ "$command_name" == install && ( "$mode" == --interactive || ( -z "$mode" && -t 0 && ( -t 1 || -t 2 ) ) ) ]]; then
+    interactive=1
+  fi
+  [[ "$mode" == --list || "$mode" == --only || "$mode" == --mobile ||
+     "$interactive" == 1 || "$dry_run" == 1 ]] || return 0
+  source "$REPO_ROOT/tooling/scripts/install-plan.sh"
+  load_catalog
+  if [[ "$mode" == --list ]]; then
+    [[ "$dry_run" == 0 ]] || fail 'use ./devsetup install --list by itself'
+    list_catalog
+    exit 0
+  fi
+  requested="$defaults"
+  if [[ "$cli_only" == 1 ]]; then requested="$cli_defaults"; fi
+  if [[ "$mode" == --only || "$mode" == --mobile ]]; then select_only "$only"; fi
+  if [[ "$command_name" == doctor ]]; then
+    resolve_selection
+  elif [[ "$interactive" == 1 && -t 1 && ! -t 2 ]]; then
+    review_selection 2>&1
+  elif [[ "$interactive" == 1 && ! -t 1 && -t 2 && "$dry_run" == 0 ]]; then
+    review_selection >&2
+  else
+    review_selection
+  fi
+  prepare_selection
+}
+
 cli_only=0
+mobile_target=''
 command_name="${1:-help}"
 [[ $# -eq 0 ]] || shift
-if [[ $# -gt 0 ]]; then
+if [[ "$command_name" == install || "$command_name" == doctor ]]; then
+  configure_run "$@"
+elif [[ $# -gt 0 ]]; then
   case "$command_name" in
-    install|doctor)
-      [[ $# -eq 1 && "$1" == --cli-only ]] || fail "usage: ./devsetup $command_name [--cli-only]"
-      cli_only=1 ;;
     macos) [[ $# -eq 1 ]] || fail "usage: ./devsetup macos check|apply" ;;
-    packages) [[ $# -le 2 ]] || fail "usage: ./devsetup packages check|install [base|apps|optional]" ;;
+    packages) [[ $# -le 2 ]] || fail "usage: ./devsetup packages check|install [base|apps|mobile|optional]" ;;
     restore) [[ $# -eq 1 && -n "$1" ]] || fail "usage: ./devsetup restore [BACKUP]" ;;
     apply) fail "apply takes no arguments; preview changes with ./devsetup diff" ;;
     *) fail "unexpected arguments for $command_name; run ./devsetup help" ;;
@@ -1547,7 +1718,9 @@ case "$command_name" in
   help|-h|--help) usage ;;
   install) cmd_install ;;
   bootstrap) cmd_bootstrap ;;
-  packages) cmd_packages "$@" ;;
+  packages)
+    cmd_packages "$@"
+    if [[ "$1" == install && "${2:-}" == mobile ]]; then mobile_next_steps; fi ;;
   status) setup_chezmoi; run_chezmoi status ;;
   diff) setup_chezmoi; run_chezmoi diff ;;
   apply) cmd_apply ;;
