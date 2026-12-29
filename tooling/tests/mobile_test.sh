@@ -66,8 +66,17 @@ echo 'export DEVELOPER_DIR="$HOME/Test Xcode.app"' > "$home/.zshenv"
 mkdir -p "$sdk/platforms/android-36" "$sdk/emulator" "$sdk/cmdline-tools/latest/bin" \
   "$xcode/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
 echo fixture > "$sdk/platforms/android-36/android.jar"
-for tool in "$sdk/build-tools/36.0.0/aapt2" "$sdk/ndk/27.0/ndk-build" "$sdk/platform-tools/adb" \
-    "$xcode/usr/bin/xcodebuild"; do stub "$tool" 'exit 0'; done
+for tool in "$sdk/build-tools/36.0.0/aapt2" "$sdk/ndk/27.0/ndk-build" "$sdk/platform-tools/adb"; do
+  stub "$tool" 'exit 0'
+done
+stub "$xcode/usr/bin/xcodebuild" '
+  [ "$#" -eq 1 ] && [ "$1" = -checkFirstLaunchStatus ] || { touch "$HOME/unexpected-probe"; exit 1; }
+  touch "$HOME/checked-xcode"
+  if [ -e "$HOME/not-ready" ]; then
+    echo "private-xcode-diagnostic" >&2
+    echo "private-xcode-diagnostic" >&3
+    exit 69
+  fi'
 for tool in node npm eas fastlane; do
   stub "$prefix/bin/$tool" 'touch "$HOME/started-client"; exit 1'
 done
@@ -106,6 +115,7 @@ mv "$sdk" "$test_root/saved sdk"
 rm "$home/checked-java" "$home/checked-javac"
 run doctor --mobile ios || { cat "$out" >&2; fail 'iOS-only check required Android'; }
 contains 'ok: Xcode · iOS SDK'
+[[ -e "$home/checked-xcode" && ! -e "$home/unexpected-probe" ]] || fail 'unexpected Xcode status check'
 contains 'ok: fastlane'
 contains 'ok: eas'
 [[ ! -e "$home/checked-java" && ! -e "$home/checked-javac" ]] || fail 'iOS check ran Java'
@@ -113,6 +123,15 @@ grep '^brew ' "$root/Brewfile.mobile" > "$test_root/ios-expected"
 cmp "$test_root/ios-expected" "$home/mobile-brewfile" || fail 'iOS checked unrelated packages'
 mv "$test_root/saved sdk" "$sdk"
 mv "$test_root/saved studio" "$studio"
+
+echo 'scenario: an installed Xcode may still need its first launch'
+touch "$home/not-ready"
+if run doctor --mobile ios; then fail 'accepted Xcode before initial setup'; fi
+contains 'error: Xcode · 초기 설정'
+contains 'ok: CocoaPods'
+if grep -Eq 'private-xcode-diagnostic|ok: Xcode' "$out" || [[ -e "$home/unexpected-probe" ]]; then
+  fail 'exposed Xcode output or attempted to change its setup'
+fi
 
 echo 'scenario: Android does not require Xcode, CocoaPods, Fastlane or Ruby'
 mv "$prefix/bin/fastlane" "$test_root/saved fastlane"

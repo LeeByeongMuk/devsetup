@@ -127,7 +127,7 @@ Expo 로컬 빌드에 필요한 도구는 아래 명령으로 확인하세요. �
 
 | 명령 | 추가로 검사하는 항목 |
 | --- | --- |
-| `./devsetup doctor --mobile ios` | Ruby 3.3 이상, Bundler 2.4 이상, Fastlane 경로, CocoaPods, 활성 Xcode와 iOS SDK |
+| `./devsetup doctor --mobile ios` | Ruby 3.3 이상, Bundler 2.4 이상, Fastlane 경로, CocoaPods, 활성 Xcode의 초기 설정 상태와 iOS SDK |
 | `./devsetup doctor --mobile android` | Android Studio, JDK와 `JAVA_HOME`, SDK Platform·Build-Tools·Platform-Tools, `adb` 경로, NDK |
 | `./devsetup doctor --mobile` | 두 플랫폼의 전체 항목 |
 
