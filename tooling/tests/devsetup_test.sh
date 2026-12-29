@@ -1112,8 +1112,10 @@ echo 'legacy zshrc' > "$legacy_dir/files/.zshrc"
 chmod 644 "$legacy_dir/files/.zshrc"
 printf 'file\t644\t.zshrc\n' > "$legacy_dir/manifest.tsv"
 if run_home restore > /dev/null 2>&1; then fail 'restore selected an unscoped legacy backup automatically'; fi
-if run_home restore "$legacy_name" --dry-run > /dev/null 2>&1; then fail 'restore ignored --dry-run'; fi
-[[ ! -e "$home/.zshrc" ]] || fail 'restore with extra arguments wrote a home file'
+if run_home restore "$legacy_name" --unexpected > /dev/null 2>&1; then fail 'restore ignored extra arguments'; fi
+output="$(run_home restore "$legacy_name" --dry-run)"
+grep -Fxq 'would restore missing file: .zshrc' <<< "$output" || fail 'no restore preview for a legacy backup'
+[[ ! -e "$home/.zshrc" ]] || fail 'preview or invalid arguments wrote a home file'
 run_home restore "$legacy_name" > /dev/null
 [[ "$(cat "$home/.zshrc")" == 'legacy zshrc' ]] || fail 'explicit restore could not read the old backup format'
 printf 'file\t0644\t.zshrc\n' > "$legacy_dir/manifest.tsv"
@@ -1238,6 +1240,8 @@ echo 'scenario: a home has one writer across path aliases and state directories'
       if run_home "$action" </dev/null > "$TEST_ROOT/competing.out" 2>&1; then fail "concurrent $action succeeded"; fi
       grep -Fq 'cannot lock' "$TEST_ROOT/competing.out" || fail "concurrent $action missed the home lock"
     done
+    if run_home restore --dry-run > "$TEST_ROOT/competing.out" 2>&1; then fail 'preview raced a home writer'; fi
+    grep -Fq 'cannot lock' "$TEST_ROOT/competing.out" || fail 'preview missed an active home lock'
   }
   : > "$TEST_ROOT/race.out"
   answer_after_prompt skip competing_writers | run_home apply > "$TEST_ROOT/race.out" 2>&1 || fail 'could not serialize home writers'
