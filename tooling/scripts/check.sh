@@ -21,6 +21,7 @@ required=(
   home/dot_config/mise/config.toml home/dot_config/devsetup/mobile.zsh
   home/dot_config/private_git/private_ignore
   tooling/scripts/install-runtimes.zsh tooling/scripts/doctor-mobile.zsh tooling/scripts/install-plan.sh
+  tooling/scripts/doctor-web.mjs tooling/tests/web_test.sh tooling/tests/web.test.mjs
   tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
   tooling/tests/devsetup_test.sh tooling/tests/shell_test.sh
   tooling/tests/mobile_test.sh tooling/tests/selection_test.sh
