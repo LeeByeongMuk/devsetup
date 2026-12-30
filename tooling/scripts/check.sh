@@ -11,7 +11,7 @@ ok() { echo "ok: $*"; }
 bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
 required=(
-  README.md docs/manual-setup.md docs/TODO.md LICENSE .github/workflows/check.yml
+  AGENTS.md README.md docs/manual-setup.md docs/TODO.md LICENSE .github/workflows/check.yml
   Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps Brewfile.mobile Brewfile.optional devsetup
   home/.chezmoiignore home/dot_zprofile home/dot_zshrc
   home/dot_config/ghostty/config.ghostty
