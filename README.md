@@ -43,7 +43,7 @@ Claude Code는 명령줄 도구로, Docker는 데스크톱 앱으로 설치합�
 
 ## 빠른 시작
 
-[Homebrew 지원 환경](https://docs.brew.sh/Installation#macos-requirements)에 맞춰 Apple Silicon Mac과 macOS 15 이상을 준비하세요. 비공개 저장소는 GitHub HTTPS 인증이 필요합니다. Mac에서 Command Line Tools 설치를 요청하면 설치 후 복제를 다시 시도하세요.
+[Homebrew 지원 환경](https://docs.brew.sh/Installation#macos-requirements)에 맞춰 Apple Silicon Mac과 macOS 15 이상을 준비하세요. Mac에서 Command Line Tools 설치를 요청하면 설치 후 복제를 다시 시도하세요.
 
 ```sh
 git clone https://github.com/LeeByeongMuk/devsetup.git
@@ -161,7 +161,7 @@ devsetup/
 │   ├── dot_zshrc         대화형 셸
 │   ├── dot_config/       Ghostty, Git, mise, 모바일 도구 경로
 │   └── private_Library/  VS Code 설정·단축키
-├── docs/                 수동 설정과 공개 전 점검표
+├── docs/                 수동 설정과 실기기 확인 항목
 ├── Makefile              저장소 검사 명령
 ├── tooling/
 │   ├── scripts/          설치와 검사 도구
@@ -225,6 +225,6 @@ chezmoi는 [home/](home/) 아래의 파일을 사용자 홈(`~`)에 적용합니
 
 `make help`로 검사 목록을 확인하세요. `make check` 또는 `make test`는 [셸 문법·패키지 목록·민감 정보 검사](tooling/scripts/check.sh)와 [회귀 테스트](tooling/tests/)를 실행합니다. [GitHub Actions](.github/workflows/check.yml)처럼 건너뛴 테스트도 실패로 처리하려면 기본 도구와 Ghostty, Node.js를 준비한 뒤 `DEVSETUP_REQUIRE_ALL_TESTS=1 make check`를 실행하세요.
 
-[민감 정보 검사](tooling/scripts/scan-sensitive.sh)는 ripgrep(`rg`)을 사용합니다. 스테이징한 내용은 `[staged]`로 표시하며, Git이 무시하는 파일도 민감한 파일명이면 감지합니다. 인증 파일과 개인 키는 저장소 밖에 보관하세요. 과거 커밋과 PR은 [공개 전 점검표](docs/TODO.md)에서 별도로 확인하세요.
+[민감 정보 검사](tooling/scripts/scan-sensitive.sh)는 ripgrep(`rg`)을 사용합니다. 스테이징한 내용은 `[staged]`로 표시하며, Git이 무시하는 파일도 민감한 파일명이면 감지합니다. 인증 파일과 개인 키는 저장소 밖에 보관하세요. 이 검사는 과거 커밋과 PR 본문을 확인하지 않습니다.
 
 [MIT 라이선스](LICENSE)

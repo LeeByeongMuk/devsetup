@@ -1,20 +1,6 @@
-# 공개 전 점검표
+# 실기기 확인 항목
 
-## 저장소 공개
-
-> [!WARNING]
-> 기존 커밋과 GitHub의 임시 병합 커밋에서 비공개용이 아닌 작성자 이메일이 확인됐습니다. 새 커밋의 주소를 바꿔도 기존 기록은 남습니다. 공개 범위를 결정하기 전까지 저장소를 비공개로 유지하세요.
-
-- [x] 현재 저장소의 브랜치·태그와 닫힌 PR을 포함해 Git 이력을 Gitleaks로 검사하고 작성자·커미터 이메일을 확인했습니다. PR·이슈·댓글과 조회 가능한 Actions 로그, 로그에 남은 임시 병합 커밋도 확인했습니다.
-- [x] [빠른 시작](../README.md#빠른-시작)의 주소로 인증된 복제를 확인했습니다. 현재 `main`의 활성 규칙은 PR과 상태 검사를 요구하고 강제 푸시와 삭제를 차단합니다.
-- [x] #5를 병합할 때 비공개용 작성자 주소를 지정하고 `main`의 병합 커밋에서 확인했습니다. 이 설정은 해당 병합에만 적용됩니다.
-- [x] 추적 파일만 담은 공개용 소스에서 Git 이력, 비공개 저장소의 복제 주소와 점검 기록을 제외했습니다. 압축을 풀어 실행 권한을 비교하고 민감 정보 검사와 전체 테스트를 실행했습니다.
-- [ ] [GitHub 이메일 설정](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address)에서 웹 작업의 기본 주소를 확인하세요. 다음 PR의 임시 병합 커밋에도 비공개용 주소가 쓰였는지 확인하세요.
-- [ ] 기존 저장소는 비공개로 보관하세요. 공개를 결정하면 검증한 소스만 새 저장소의 첫 커밋으로 만들고 복제 주소와 브랜치 규칙을 확인하세요.
-- [ ] 공개 직전 새 이력과 PR·로그를 다시 검사하세요. 로컬 `make check`는 과거 기록과 GitHub 로그를 검사하지 않습니다.
-- [ ] 공개 후 로그아웃 상태에서 복제하고 [secret scanning](https://docs.github.com/en/code-security/secret-scanning/introduction/about-secret-scanning)과 [push protection](https://docs.github.com/en/code-security/secret-scanning/introduction/about-push-protection)의 활성 상태를 확인하세요.
-
-## 개발 환경
+자동 검사와 임시 환경에서 확인한 범위, 그리고 실제 Mac에서 직접 확인해야 하는 항목입니다.
 
 | 항목 | 확인한 범위 | 남은 확인 |
 | --- | --- | --- |
