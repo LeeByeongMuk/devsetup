@@ -37,11 +37,13 @@ check_ios() {
 
   developer="${DEVELOPER_DIR:-$(/usr/bin/xcode-select -p 2>/dev/null)}"
   if [[ "${developer%/}" == *.app ]]; then developer="${developer%/}/Contents/Developer"; fi
-  if [[ "$developer" == /* && -x "$developer/usr/bin/xcodebuild" &&
-        -d "$developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk" ]]; then
+  if [[ "$developer" != /* || ! -x "$developer/usr/bin/xcodebuild" ||
+        ! -d "$developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk" ]]; then
+    missing 'Xcode · Xcode 설정의 Locations에서 Command Line Tools에 전체 Xcode를 선택하고 iOS SDK를 확인하세요.'
+  elif "$developer/usr/bin/xcodebuild" -checkFirstLaunchStatus </dev/null >/dev/null 2>&1 3>&-; then
     ok 'Xcode · iOS SDK'
   else
-    missing 'Xcode · Xcode 설정의 Locations에서 Command Line Tools에 전체 Xcode를 선택하고 iOS SDK를 확인하세요.'
+    missing 'Xcode · 초기 설정을 확인할 수 없습니다. 선택한 Xcode 앱을 열고 필요한 구성 요소를 확인하세요.'
   fi
   if COCOAPODS_DISABLE_STATS=true command pod --version >/dev/null 2>&1; then
     ok 'CocoaPods'

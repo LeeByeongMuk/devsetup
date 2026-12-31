@@ -54,11 +54,13 @@ Home files
   diff                      Show what apply would change
   apply                     Back up the files apply would replace, then apply
   backups                   List the backups apply has made
-  restore [BACKUP]          Put the files of a backup back (default: the latest)
+  restore [BACKUP] [--dry-run]  Put back originals from a backup (default: the latest)
+    --dry-run                 Show what would be kept, saved or restored without writing
 
 Checks
   doctor [--cli-only | --only ITEMS]  Check defaults or the selected items
   doctor --mobile [ios|android]  Check local Expo builds for one platform or both
+  doctor --web [--json] DIR...   Compare this shell's Node and npm/pnpm with project roots
   macos check               Compare appearance, Dock, Finder and keyboard inputs
   macos apply               Apply those preferences to the current macOS user
 
@@ -719,6 +721,26 @@ lock_home() {
   try_home_lock || fail "cannot lock $destination for apply or restore; check permissions and active operations"
 }
 
+# Share the existing locks with other readers. In particular, inspecting a
+# legacy backup must not create a state directory or a new home.lock.
+lock_home_for_preview() {
+  local has_lock=0
+  exec 8<"$destination" || return 1
+  if [[ -e "$state_root/home.lock" || -L "$state_root/home.lock" ]]; then
+    [[ -f "$state_root/home.lock" && ! -L "$state_root/home.lock" ]] || return 1
+    exec 9<"$state_root/home.lock" || return 1
+    has_lock=1
+  fi
+  /usr/bin/perl -MFcntl=:flock -e '
+    open my $home, "<&=8" or die "open home fd: $!";
+    flock($home, LOCK_SH | LOCK_NB) or exit 1;
+    if ($ARGV[0]) {
+      open my $lock, "<&=9" or die "open lock fd: $!";
+      flock($lock, LOCK_SH | LOCK_NB) or exit 1;
+    }
+  ' "$has_lock"
+}
+
 matches_backup() {
   local kind="$1" mode="$2" saved="$3" target="$4"
   if [[ "$kind" == link ]]; then
@@ -929,10 +951,22 @@ restore_entry() (
 )
 
 cmd_restore() {
-  setup_paths
-  lock_home
-  local name="${1:-}" backup_dir manifest kind mode path target
+  local name='' dry_run=0 option usage='usage: ./devsetup restore [BACKUP] [--dry-run]'
+  local backup_dir manifest kind mode path target
   local snapshot saved_metadata target_metadata recovery='' before
+  for option in "$@"; do
+    case "$option" in
+      --dry-run) [[ "$dry_run" == 0 ]] || fail "$usage"; dry_run=1 ;;
+      -*|'') fail "$usage" ;;
+      *) [[ -z "$name" ]] || fail "$usage"; name="$option" ;;
+    esac
+  done
+  setup_paths
+  if [[ "$dry_run" == 1 ]]; then
+    lock_home_for_preview || fail "cannot lock $destination for restore preview; check permissions and active operations"
+  else
+    lock_home
+  fi
   if [[ -z "$name" ]]; then
     if report_interrupted_backups; then
       fail "review the interrupted backup first; give a completed backup name to restore it explicitly"
@@ -961,6 +995,7 @@ cmd_restore() {
   while IFS=$'\t' read -r kind mode path; do
     validate_restore_entry "$kind" "$mode" "$path"
   done <<< "$manifest"
+  if [[ "$dry_run" == 1 ]]; then printf 'Preview backup: %q\n' "$name"; fi
   while IFS=$'\t' read -r kind mode path; do
     # A previous entry in a legacy manifest may just have restored a symlink.
     validate_restore_entry "$kind" "$mode" "$path"
@@ -977,6 +1012,14 @@ cmd_restore() {
         # Older manifests do not record what apply wrote. Save anything the
         # restore will replace, including a link whose destination is missing.
         before="$(target_state "$target")" || fail "cannot inspect $path before restoring"
+        if [[ "$dry_run" == 1 ]]; then
+          if [[ "$before" == absent ]]; then
+            echo "would restore missing $kind: $path"
+          else
+            echo "would save current entry and restore $kind: $path"
+          fi
+          continue
+        fi
         if [[ "$before" != absent ]]; then
           if [[ -z "$recovery" ]]; then
             recovery="$(private_snapshot_dir "$state_root/before-restore.XXXXXX")"
@@ -990,10 +1033,19 @@ cmd_restore() {
         restore_entry "$path" "$before"
         echo "restored: $path"
         ;;
-      dir) chmod "$mode" "$target"; echo "restored mode $mode: $path" ;;
+      dir)
+        if [[ "$dry_run" == 1 ]]; then
+          echo "would restore mode $mode: $path"
+        else
+          chmod "$mode" "$target"
+          echo "restored mode $mode: $path"
+        fi ;;
       new) echo "left in place (added by apply): $path" ;;
     esac
   done <<< "$manifest"
+  if [[ "$dry_run" == 1 ]]; then
+    printf 'Preview only. To restore this backup: ./devsetup restore %q\n' "$name"
+  fi
 }
 
 # Use a fresh environment for shell diagnostics and keep network settings for
@@ -1703,13 +1755,24 @@ cli_only=0
 mobile_target=''
 command_name="${1:-help}"
 [[ $# -eq 0 ]] || shift
+if [[ "$command_name" == doctor && "${1:-}" == --web ]]; then
+  shift
+  [[ $# -gt 0 ]] || fail 'usage: ./devsetup doctor --web [--json] DIR...'
+  # Use the caller's selected Node. Never enter a target, load its config or run a package manager.
+  node_bin="$(type -P node || true)"
+  [[ "$node_bin" == /* && -f "$node_bin" && -x "$node_bin" ]] ||
+    fail 'doctor --web requires Node on an absolute PATH entry'
+  unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE NODE_V8_COVERAGE
+  export MISE_OFFLINE=1 MISE_AUTO_INSTALL=0
+  exec "$node_bin" "$REPO_ROOT/tooling/scripts/doctor-web.mjs" "$@"
+fi
 if [[ "$command_name" == install || "$command_name" == doctor ]]; then
   configure_run "$@"
 elif [[ $# -gt 0 ]]; then
   case "$command_name" in
     macos) [[ $# -eq 1 ]] || fail "usage: ./devsetup macos check|apply" ;;
     packages) [[ $# -le 2 ]] || fail "usage: ./devsetup packages check|install [base|apps|mobile|optional]" ;;
-    restore) [[ $# -eq 1 && -n "$1" ]] || fail "usage: ./devsetup restore [BACKUP]" ;;
+    restore) ;;  # cmd_restore parses the optional name and preview flag before taking a lock.
     apply) fail "apply takes no arguments; preview changes with ./devsetup diff" ;;
     *) fail "unexpected arguments for $command_name; run ./devsetup help" ;;
   esac

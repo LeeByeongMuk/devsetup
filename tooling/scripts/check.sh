@@ -11,7 +11,7 @@ ok() { echo "ok: $*"; }
 bad() { echo "error: $*" >&2; failures=$((failures + 1)); }
 
 required=(
-  README.md docs/manual-setup.md docs/TODO.md LICENSE .github/workflows/check.yml
+  AGENTS.md README.md docs/manual-setup.md docs/TODO.md LICENSE .github/workflows/check.yml
   Makefile .gitignore .chezmoiroot Brewfile Brewfile.apps Brewfile.mobile Brewfile.optional devsetup
   home/.chezmoiignore home/dot_zprofile home/dot_zshrc
   home/dot_config/ghostty/config.ghostty
@@ -21,8 +21,9 @@ required=(
   home/dot_config/mise/config.toml home/dot_config/devsetup/mobile.zsh
   home/dot_config/private_git/private_ignore
   tooling/scripts/install-runtimes.zsh tooling/scripts/doctor-mobile.zsh tooling/scripts/install-plan.sh
+  tooling/scripts/doctor-web.mjs tooling/tests/web_test.sh tooling/tests/web.test.mjs
   tooling/scripts/check.sh tooling/scripts/scan-sensitive.sh
-  tooling/tests/devsetup_test.sh tooling/tests/shell_test.sh
+  tooling/tests/devsetup_test.sh tooling/tests/restore_preview_test.sh tooling/tests/shell_test.sh
   tooling/tests/mobile_test.sh tooling/tests/selection_test.sh
   tooling/tests/mise_test.sh tooling/tests/sensitive_test.sh
   "home/private_Library/private_Application Support/private_Code/User/keybindings.json"

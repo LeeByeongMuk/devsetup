@@ -70,6 +70,29 @@ macOS의 `osascript`로 알림을 받을 수 있습니다. 시스템 설정 → 
 | 컨테이너 | Docker Desktop을 열고 권한을 검토한 뒤 `docker version`에 서버 정보가 나오는지 확인하세요. |
 | Python | `uv.lock`이 있으면 `uv sync --locked`로 설치하세요. |
 
+### 웹 프로젝트 버전 확인
+
+이미 Node.js를 쓰고 있다면 의존성을 설치하기 전에 여러 저장소의 버전을 한 번에 대조할 수 있습니다. 신뢰하는 셸에서 다음 명령을 실행하세요. 경로는 `package.json`과 잠금 파일이 있는 루트로 바꿉니다.
+
+```bash
+./devsetup doctor --web ../my-blog ../my-app
+./devsetup doctor --web --json ../my-blog ../my-app
+```
+
+맨 위에 현재 PATH가 선택한 Node.js와 npm·pnpm의 설치 버전이 나옵니다. 이어서 인수 순서대로 1번부터 각 프로젝트를 표시합니다. 대상 폴더로 이동하거나 그 안의 설정·설치 스크립트와 패키지 관리자를 실행하지 않습니다.
+
+| 결과 | 다음 단계 |
+| --- | --- |
+| `match` | 표시한 잠금 설치 명령을 검토합니다. 대상 폴더로 이동하면 mise가 버전을 바꿀 수 있으니 해당 셸에서 다시 확인하세요. |
+| `mismatch` | 요구 버전과 현재 버전을 맞추거나 누락·충돌한 잠금 파일을 확인하세요. 여러 프로젝트 중 하나만 달라도 각각 결과를 표시합니다. |
+| `review` | 버전 범위를 해석하지 못했거나 래퍼로 실행해 버전을 확정하지 못했습니다. 신뢰하는 프로젝트에서 `mise current`와 실제 버전을 대조하세요. |
+
+`.nvmrc`·`.node-version`의 숫자 버전과 [packageManager](https://github.com/nodejs/corepack#when-authoring-packages)의 npm·pnpm 고정 버전, [engines](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#engines)의 Node.js 및 선택한 관리자를 대조합니다. `engines`는 설치 정책과 별개로 진단에 사용합니다. [버전 범위](https://github.com/npm/node-semver#ranges)는 개인 프로젝트에서 쓰는 안정 버전 숫자, 끝의 `.x`·`.*`, `>=24`, `^24.7.0`처럼 첫 숫자가 1 이상인 세 자리 캐럿 범위, 이들의 `||` 조합을 지원합니다.
+
+관리자 버전은 PATH에서 찾은 실행 파일과 설치 패키지의 `bin` 경로가 같을 때만 읽습니다. mise가 기본 방식으로 설치한 pnpm은 패키지 정보가 없는 단일 실행 파일이어서 `pnpm unknown`으로 나오고 pnpm 프로젝트는 `review`가 됩니다. Corepack이나 mise의 자동 전환, 잠금 파일 내용과 해시, 실제 설치 성공은 확인하지 않습니다. 설치 명령은 지원하는 잠금 파일이 하나이고 대조에 성공할 때만 표시합니다.
+
+`--json`은 형식 버전(`version`), 셸 버전(`actual`), 프로젝트별 상태·검사·문제·설치 명령(`projects`)을 반환합니다. 경로와 스크립트 내용은 출력하지 않습니다. 모든 항목이 일치하면 종료 코드 0, 불일치 또는 확인 필요는 1입니다. Node.js가 없거나 인자가 잘못되면 진단 전에 오류로 종료합니다.
+
 ## 모바일 빌드 준비
 
 [Expo 앱을 로컬에서 빌드](https://docs.expo.dev/build-reference/local-builds/)할 때 필요한 도구는 플랫폼에 따라 다릅니다. EAS 클라우드에서만 빌드한다면 로컬 빌드용 팩은 꺼 두어도 됩니다.
@@ -104,7 +127,7 @@ Expo 로컬 빌드에 필요한 도구는 아래 명령으로 확인하세요. �
 
 | 명령 | 추가로 검사하는 항목 |
 | --- | --- |
-| `./devsetup doctor --mobile ios` | Ruby 3.3 이상, Bundler 2.4 이상, Fastlane 경로, CocoaPods, 활성 Xcode와 iOS SDK |
+| `./devsetup doctor --mobile ios` | Ruby 3.3 이상, Bundler 2.4 이상, Fastlane 경로, CocoaPods, 활성 Xcode의 초기 설정 상태와 iOS SDK |
 | `./devsetup doctor --mobile android` | Android Studio, JDK와 `JAVA_HOME`, SDK Platform·Build-Tools·Platform-Tools, `adb` 경로, NDK |
 | `./devsetup doctor --mobile` | 두 플랫폼의 전체 항목 |
 

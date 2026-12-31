@@ -134,6 +134,7 @@ Homebrew가 의존성으로 Node.js를 설치할 수도 있습니다. 실제 선
 | 기본 명령줄 도구 | `./devsetup packages check` | `./devsetup packages install` |
 | 기본 앱·글꼴·확장 | `./devsetup packages check apps` | `./devsetup packages install apps` |
 | 모바일 빌드 도구 | `./devsetup packages check mobile` | `./devsetup packages install mobile` |
+| 웹 프로젝트 | `./devsetup doctor --web ../my-app` | [프로젝트 버전 확인](docs/manual-setup.md#웹-프로젝트-버전-확인) 후 해당 폴더에서 직접 설치 |
 | 선택 앱 | `./devsetup packages check optional` | `./devsetup packages install optional` |
 | 홈 설정 | `./devsetup status`로 목록, `./devsetup diff`로 내용 확인 | `./devsetup apply` |
 | macOS 설정 | `./devsetup macos check` | `./devsetup macos apply` |
@@ -181,7 +182,23 @@ chezmoi는 [home/](home/) 아래의 파일을 사용자 홈(`~`)에 적용합니
 
 ## 홈 설정 되돌리기
 
-`./devsetup backups`로 현재 홈의 백업을 오래된 순서로 확인하세요. `./devsetup restore`는 최신 백업을 복원합니다. 특정 시점을 선택할 때는 `./devsetup restore <백업 이름>`에서 꺾쇠 부분을 목록에 나온 이름으로 바꾸세요.
+먼저 현재 홈의 백업을 오래된 순서로 보고 최신 백업의 복원 범위를 확인하세요.
+
+```sh
+./devsetup backups
+./devsetup restore --dry-run
+```
+
+특정 시점이 필요하면 `./devsetup restore <백업 이름> --dry-run`에서 꺾쇠 부분을 목록에 나온 이름으로 바꾸세요. 미리보기는 홈 파일과 백업을 바꾸지 않고 파일 내용이나 링크 대상을 표시하지 않습니다.
+
+| 미리보기 | 실제 복원 시 동작 |
+| --- | --- |
+| `would save current entry and restore` | 현재 파일이나 링크를 별도로 보관한 뒤 백업으로 교체합니다. |
+| `would restore missing` | 현재 없는 파일이나 링크를 복원합니다. |
+| `would restore mode` | 디렉터리 권한을 복원합니다. |
+| `already restored` · `left in place` | 백업과 이미 같거나 적용할 때 새로 만든 항목을 유지합니다. |
+
+**실제로 되돌릴 때는 미리보기 마지막 줄에 나온 백업 이름이 들어간 명령을 실행하세요.** `./devsetup restore`만 실행하면 그 시점의 최신 백업을 바로 복원합니다. 미리보기 뒤에 파일을 수정했다면 다시 확인하세요. 다른 적용이나 복원이 진행 중이면 작업이 끝난 뒤 다시 시도하세요.
 
 **복원 범위는 덮어쓴 홈 파일의 내용·권한·심볼릭 링크입니다.** 새로 만든 파일, 설치한 도구와 앱, Git LFS 필터, macOS 설정은 그대로 남습니다. 복원할 때 교체되는 파일은 `Pre-restore files`로 표시된 경로에 보관합니다.
 
@@ -206,7 +223,7 @@ chezmoi는 [home/](home/) 아래의 파일을 사용자 홈(`~`)에 적용합니
 
 ## 저장소 변경 검증
 
-`make help`로 검사 목록을 확인하세요. `make check` 또는 `make test`는 [셸 문법·패키지 목록·민감 정보 검사](tooling/scripts/check.sh)와 [회귀 테스트](tooling/tests/)를 실행합니다. [GitHub Actions](.github/workflows/check.yml)처럼 건너뛴 테스트도 실패로 처리하려면 기본 도구와 Ghostty를 설치한 뒤 `DEVSETUP_REQUIRE_ALL_TESTS=1 make check`를 실행하세요.
+`make help`로 검사 목록을 확인하세요. `make check` 또는 `make test`는 [셸 문법·패키지 목록·민감 정보 검사](tooling/scripts/check.sh)와 [회귀 테스트](tooling/tests/)를 실행합니다. [GitHub Actions](.github/workflows/check.yml)처럼 건너뛴 테스트도 실패로 처리하려면 기본 도구와 Ghostty, Node.js를 준비한 뒤 `DEVSETUP_REQUIRE_ALL_TESTS=1 make check`를 실행하세요.
 
 [민감 정보 검사](tooling/scripts/scan-sensitive.sh)는 ripgrep(`rg`)을 사용합니다. 스테이징한 내용은 `[staged]`로 표시하며, Git이 무시하는 파일도 민감한 파일명이면 감지합니다. 인증 파일과 개인 키는 저장소 밖에 보관하세요. 과거 커밋과 PR은 [공개 전 점검표](docs/TODO.md)에서 별도로 확인하세요.
 
