@@ -110,4 +110,33 @@ expect_line 'already restored: current'
 expect_line 'already restored: new folder/notes'
 expect_line 'already restored: dangling'
 ! grep -q 'would save' "$output" || fail 'preview suggested another recovery copy'
+
+echo 'scenario: a fresh preview catches edits after the previous preview'
+expect_line 'already restored: same'
+# Same size and timestamp as the original. The other file only changes mode.
+printf 'edit\n' > "$home/same"
+touch -r "$backup/files/same" "$home/same"
+chmod 640 "$home/current"
+printf 'keep\n' > "$home/unlisted"
+chmod 640 "$home/unlisted"
+snapshot > "$scratch/before"
+restore --dry-run "$name"
+expect_line 'would save current entry and restore file: same'
+expect_line 'would save current entry and restore file: current'
+snapshot > "$scratch/after"
+cmp "$scratch/before" "$scratch/after" || fail 'second preview wrote to the destination or state'
+
+restore "$name"
+latest="$(sed -n 's/^Pre-restore files: //p' "$output")"
+[[ "$latest" == "$base"/before-restore.* && "$latest" != "$saved" ]] || fail 'missing separate recovery directory'
+[[ "$(cat "$latest/same")" == edit && "$(stat -f %Lp "$latest/current")" == 640 ]] || fail 'lost changes made after preview'
+cmp "$backup/files/same" "$home/same" || fail 'same-size edit survived restore'
+cmp "$backup/files/current" "$home/current" || fail 'mode-only edit changed content'
+[[ "$(stat -f %Lp "$home/current")" == 600 ]] || fail 'original mode was not restored'
+[[ "$(cat "$saved/current")" == PRIVATE_CURRENT ]] || fail 'lost the earlier recovery copy'
+[[ "$(cat "$home/unlisted")" == keep && "$(stat -f %Lp "$home/unlisted")" == 640 ]] || fail 'changed unlisted file'
+restore "$name" --dry-run
+expect_line 'already restored: same'
+expect_line 'already restored: current'
+! grep -q 'would save' "$output" || fail 'suggested saving the same files again'
 echo 'All restore preview scenarios passed.'
